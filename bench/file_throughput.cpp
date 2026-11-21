@@ -501,6 +501,375 @@ void io_sweep(const std::string& path, std::uint64_t bytes,
           "cache, over-deep queues add latency)");
 }
 
+// The settings every workload below reads, as main() parsed them.
+struct bench_settings {
+  blake3pp::hash_file_options opts;
+  int reps = 3;
+  double cooldown_s = 5.0;
+  unsigned pool_threads = 0;
+  bool seq_only = false;
+  bool sweep = false;
+  double null_rate = 0;
+  unsigned null_knee = 1;
+  std::string trace_path;
+  bool trace_agents = false;
+};
+
+// The read pipeline with nothing behind it: --null-source.
+int run_null_source(double gib, const bench_settings& s) {
+  const blake3pp::hash_file_options& opts = s.opts;
+  const std::uint64_t total = b3tool::gib_bytes(gib);
+  const std::size_t win =
+      blake3pp::detail::rounded_window_bytes(opts.window_bytes);
+  const unsigned threads =
+      s.pool_threads != 0 ? s.pool_threads
+                          : std::thread::hardware_concurrency();
+  std::vector<blake3pp::window_record> window_records;
+  std::vector<blake3pp::agent_record> agent_records;
+  std::optional<blake3pp::trace_buffer> trace;
+  blake3pp::file_io_options io_opts{
+      .window_bytes = opts.window_bytes,
+      .queue_depth = opts.queue_depth,
+      .direct_io = opts.direct_io,
+      .offload_submit = opts.offload_submit,
+      .ioring = opts.ioring};
+  const b3tool::modelled_device dev =
+      b3tool::modelled_device::at_rate(s.null_rate, s.null_knee, win);
+  if (!s.trace_path.empty()) {
+    const std::uint64_t n = b3tool::trace_windows(total, win);
+    window_records.resize(b3tool::trace_storage(n));
+    if (s.trace_agents) {
+      agent_records.resize(b3tool::trace_storage(n, threads));
+    }
+    trace.emplace(std::span{window_records}, std::span{agent_records});
+    io_opts.trace = &*trace;
+  }
+  const std::vector<std::byte> pattern(win, null_filler);
+  println(stdout,
+          "null source: {:.2f} GiB, window {} MiB, qd {}, {} threads",
+          gib, win >> 20, opts.queue_depth, threads);
+  if (dev.active()) {
+    println(stdout,
+            "  device: {:.1f} GiB/s, knee at qd {} ({:.3f} ms service, "
+            "{:.3f} ms latency)",
+            s.null_rate, s.null_knee, ms_of(dev.service()),
+            ms_of(dev.latency()));
+  }
+  // The arena the pool draws its work from, resolved the way every
+  // read entry point resolves it: from this machine's thread count.
+  const blake3pp::detail::pipeline_plan plan =
+      blake3pp::detail::plan_pipeline(
+          0, opts.window_bytes, opts.queue_depth, false, total,
+          blake3pp::detail::read_plan_budget_bytes(threads,
+                                                   opts.window_bytes));
+
+  // The digest this must produce: the same bytes, hashed in memory.
+  blake3pp::hasher expect;
+  for (std::uint64_t done = 0; done < total;) {
+    const auto n = static_cast<std::size_t>(
+        std::min<std::uint64_t>(win, total - done));
+    expect.update(std::span<const std::byte>{pattern.data(), n});
+    done += n;
+  }
+  const blake3pp::digest want = expect.finalize();
+
+  auto engine = engine_threads(threads);
+  auto sched = engine.scheduler();
+  b3tool::cooldown cooldown(s.cooldown_s, /*skip_first=*/true);
+  double best = 1e30;
+  blake3pp::digest got{};
+  kernel_deltas kernel;
+  for (int r = 0; r < s.reps; ++r) {
+    cooldown();
+    if (trace) {
+      trace->clear();
+    }
+    const kernel_counters kernel_before = read_kernel_counters();
+    null_driver drv({.async = true,
+                     .offload_submit = opts.offload_submit,
+                     .ioring = opts.ioring},
+                    plan.reads_in_flight, total, null_filler,
+                    plan.window_bytes * plan.windows, dev);
+    null_driver::file nf(drv);
+    blake3pp::hasher h;
+    const auto t0 = std::chrono::steady_clock::now();
+    blake3pp::detail::run_window_pipeline<blake3pp::default_stack_budget>(
+        h, drv, nf, sched, plan, {}, io_opts.trace);
+    got = h.finalize();
+    const auto t1 = std::chrono::steady_clock::now();
+    kernel = kernel_delta(kernel_before, read_kernel_counters());
+    best = std::min(best, std::chrono::duration<double>(t1 - t0).count());
+  }
+  println(stdout, "{:<10} {}   ({}...)  [{}]", "null",
+          b3tool::rate(total, best),
+          got.to_hex().substr(0, 16),
+          got == want ? "digest matches the in-memory hash"
+                      : "DIGEST MISMATCH");
+  if (trace) {
+    print_trace_summary(*trace, threads, 0.0,
+                        b3tool::gib_per_s(total, best), &kernel);
+    const std::string file = trace_file_name(s.trace_path, "null", false);
+    if (b3tool::write_chrome_trace(file, *trace, "blake3pp_bench_file null",
+                           threads)) {
+      println(stdout, "    trace written to {}", file);
+    }
+  }
+  return got == want ? 0 : 1;
+}
+
+// The write pipeline with the device removed: windows are generated on
+// the pool and handed to a sink that completes them from poll(). What
+// is left is the generator, the chain and the loop -- the ceiling a
+// real drive is measured against, the mirror of --null-source.
+int run_null_sink(double gib, const bench_settings& s) {
+  const blake3pp::hash_file_options& opts = s.opts;
+  const std::uint64_t total = b3tool::gib_bytes(gib);
+  const std::size_t win =
+      blake3pp::detail::rounded_window_bytes(opts.window_bytes);
+  const unsigned threads =
+      s.pool_threads != 0 ? s.pool_threads
+                          : std::thread::hardware_concurrency();
+  const b3tool::modelled_device dev =
+      b3tool::modelled_device::at_rate(s.null_rate, s.null_knee, win);
+  const unsigned start_depth = blake3pp::detail::resolve_write_queue_depth(
+      opts.queue_depth, opts.window_bytes, threads);
+  println(stdout,
+          "null sink: {:.2f} GiB, window {} MiB, qd {}, {} threads",
+          gib, win >> 20, start_depth, threads);
+  if (dev.active()) {
+    println(stdout,
+            "  device: {:.1f} GiB/s, knee at qd {} ({:.3f} ms service, "
+            "{:.3f} ms latency)",
+            s.null_rate, s.null_knee, ms_of(dev.service()),
+            ms_of(dev.latency()));
+  }
+  blake3pp::trace_buffer sink_trace{std::span<blake3pp::window_record>{}};
+
+  // The same generator blake3ppgen uses, so the fill costs what it
+  // costs there: an extended output seeks in O(1), so each window
+  // copies the reader and seeks its own offset.
+  blake3pp::hasher seed;
+  seed.update(std::span<const std::byte>{&null_filler, 1});
+  const blake3pp::output_reader stream = seed.finalize_xof();
+
+  auto engine = engine_threads(threads);
+  auto sched = engine.scheduler();
+  b3tool::cooldown cooldown(s.cooldown_s, /*skip_first=*/true);
+  double best = 1e30;
+  for (int r = 0; r < s.reps; ++r) {
+    cooldown();
+    // Size the pool exactly as the write scope will ask for it, so its
+    // reserve() is a no-op and no first-touch page fault lands inside
+    // the clock.
+    const unsigned windows = static_cast<unsigned>(std::min<std::uint64_t>(
+        blake3pp::detail::ceil_div(total, win), start_depth));
+    null_driver drv({.async = true,
+                     .offload_submit = opts.offload_submit,
+                     .ioring = opts.ioring},
+                    windows, total, null_filler, win * windows, dev);
+    null_driver::file nf(drv);
+    const auto t0 = std::chrono::steady_clock::now();
+    blake3pp::detail::run_write_pipeline(
+        drv, nf, sched,
+        [&stream](std::span<std::byte> out, std::uint64_t off) noexcept {
+          blake3pp::output_reader rd = stream;
+          rd.seek(off);
+          blake3pp::fill(rd, out);
+        },
+        total,
+        {.window_bytes = opts.window_bytes,
+         .queue_depth = start_depth,
+         .trace = &sink_trace,
+         .generator_threads = threads});
+    const auto t1 = std::chrono::steady_clock::now();
+    best = std::min(best, std::chrono::duration<double>(t1 - t0).count());
+  }
+  println(stdout, "{:<10} {}", "null sink",
+          b3tool::rate(total, best));
+  {
+    const auto& d = sink_trace.driver();
+    println(stdout,
+            "  device: {:.3f} ms per window over {} writes, generator "
+            "starved {:.3f} s",
+            d.transfers_landed > 0
+                ? ms_of(d.device_wait) /
+                      static_cast<double>(d.transfers_landed)
+                : 0.0,
+            d.transfers_landed, seconds_of(d.starved));
+  }
+  return 0;
+}
+
+// A real file: the device ceiling, then the sequential and parallel rows,
+// or with --io-sweep the window x qd matrix.
+int run_file(const std::string& path, const bench_settings& s) {
+  blake3pp::hash_file_options opts = s.opts;
+  std::uint64_t bytes = 0;
+  {
+    blake3pp::detail::file_reader probe(
+        path.c_str(),
+        {.window_bytes = opts.window_bytes,
+         .queue_depth = opts.queue_depth,
+         .direct_io = opts.direct_io,
+         .async = opts.async,
+         .offload_submit = opts.offload_submit,
+         .ioring = opts.ioring});
+    bytes = probe.file_size();
+    println(stdout, "file: {} ({:.1f} MiB), backend: {}, window {} MiB, qd {}",
+            path, static_cast<double>(bytes) / (1024.0 * 1024.0),
+            probe.backend(), opts.window_bytes >> 20, opts.queue_depth);
+  }
+  if (s.sweep) {
+    io_sweep(path, bytes, opts, s.reps, s.cooldown_s, s.seq_only,
+             s.pool_threads);
+    return 0;
+  }
+
+  // Trace storage sized for the file: one record per window as the
+  // reader rounds it, plus one, and with agents one record per pool
+  // thread per window, since a bulk invocation is at most one per thread.
+  const std::uint64_t n_windows = b3tool::trace_windows(bytes, opts.window_bytes);
+  std::vector<blake3pp::window_record> window_records;
+  std::vector<blake3pp::agent_record> agent_records;
+  std::optional<blake3pp::trace_buffer> trace;
+  const unsigned threads_for_trace =
+      s.pool_threads != 0 ? s.pool_threads
+                          : std::thread::hardware_concurrency();
+  if (!s.trace_path.empty()) {
+    window_records.resize(b3tool::trace_storage(n_windows));
+    if (s.trace_agents) {
+      agent_records.resize(b3tool::trace_storage(n_windows, threads_for_trace));
+    }
+    trace.emplace(std::span{window_records}, std::span{agent_records});
+    opts.trace = &*trace;
+    println(stdout, "trace: {} window records{}, JSON to {}",
+            window_records.size(),
+            s.trace_agents
+                ? std::format(" and {} agent records", agent_records.size())
+                : std::string{},
+            s.trace_path);
+  }
+
+  const bool cold = drop_caches();
+  println(stdout, "cache: {}",
+          cold ? "dropped before every rep"
+          : opts.direct_io
+              ? "not dropped (needs root or elevation); one untimed direct "
+                "pass first, so every timed pass meets the same cache"
+              : "NOT DROPPED (needs root or elevation): with --no-direct, "
+                "every rep after the first reads RAM, not the device");
+
+  // The raw-io pass below runs unconditionally and heats the machine, so
+  // the first hashing measurement must cool down too.
+  b3tool::cooldown cooldown(s.cooldown_s, /*skip_first=*/false);
+
+  // The control group: the identical pipeline delivering windows that are
+  // released unread. This is the device ceiling as seen through this
+  // backend, window and qd, and every hash row below is a fraction of it.
+  const auto raw_pass = [&] {
+    blake3pp::detail::file_reader r(
+        path.c_str(),
+        {.window_bytes = opts.window_bytes,
+         .queue_depth = opts.queue_depth,
+         .direct_io = opts.direct_io,
+         .async = opts.async,
+         .offload_submit = opts.offload_submit,
+         .ioring = opts.ioring});
+    auto w = r.next();
+    while (w.has_value()) {
+      r.release(w.value());
+      w = r.next();
+    }
+  };
+  // Direct I/O does not always bypass the cache: FreeBSD's UFS serves a
+  // direct read of cached data from the cache and does not keep it, so
+  // without a drop the first timed pass would read RAM and every later
+  // one the device. One untimed pass leaves the cache as every timed pass
+  // will find it.
+  if (!cold && opts.direct_io) {
+    raw_pass();
+  }
+  const double raw_s = best_cold_seconds(s.reps, cold, raw_pass);
+  println(stdout, "{:<10} {}   [device ceiling, no hashing]",
+          "raw io", b3tool::rate(bytes, raw_s));
+
+  // Each row: best of reps. When tracing, every rep starts from an empty
+  // buffer and the io-wq workers are read before and after it, so what is
+  // summarized and exported is the last rep alone.
+  // Every row hashes the same file, so their digests are one answer: the
+  // first row's is what the rest are held to, and a disagreement makes the
+  // run fail rather than print two hexes and a rate. Without it a wrong
+  // parallel digest reads as a successful benchmark.
+  blake3pp::digest expect{};
+  bool have_expect = false;
+  bool digests_agree = true;
+  const auto run = [&](const char* label, auto&& fn) {
+    cooldown();
+    blake3pp::digest d{};
+    std::map<std::string, std::uint64_t> iowq_before;
+    double iowq_cpu_s = 0.0;
+    kernel_counters kernel_before;
+    kernel_deltas kernel;
+    const double best = best_cold_seconds(
+        s.reps, cold, [&] { d = fn(); },
+        [&] {
+          if (trace) {
+            trace->clear();
+            iowq_before = iowq_cpu_ticks();
+            kernel_before = read_kernel_counters();
+          }
+        },
+        [&] {
+          if (trace) {
+            iowq_cpu_s = iowq_cpu_seconds(iowq_before, iowq_cpu_ticks());
+            kernel = kernel_delta(kernel_before, read_kernel_counters());
+          }
+        });
+    println(stdout, "{:<10} {}   ({}...)  [{:3.0f}% of raw]", label,
+            b3tool::rate(bytes, best),
+            d.to_hex().substr(0, 16), 100.0 * raw_s / best);
+    if (!have_expect) {
+      expect = d;
+      have_expect = true;
+    } else if (d != expect) {
+      digests_agree = false;
+      println(stdout,
+              "  DIGEST MISMATCH: {} hashed the same file as the row above "
+              "and got {} instead of {}",
+              label, d.to_hex(), expect.to_hex());
+    }
+    if (trace) {
+      print_trace_summary(
+          *trace, threads_for_trace, iowq_cpu_s,
+          b3tool::gib_per_s(bytes, best), &kernel);
+      const std::string file =
+          trace_file_name(s.trace_path, label, !s.seq_only);
+      if (b3tool::write_chrome_trace(file, *trace,
+                             std::format("blake3pp_bench_file {}", label),
+                             threads_for_trace)) {
+        println(stdout, "    trace written to {}", file);
+      } else {
+        println(stderr, "    could not write {}", file);
+      }
+    }
+  };
+
+  run("seq", [&] { return blake3pp::hash_file(path.c_str(), opts); });
+
+  if (!s.seq_only) {
+    auto engine = engine_threads(s.pool_threads);
+    auto sched = engine.scheduler();
+    println(stdout, "parallel:   {} threads, affinity mask: {}",
+            engine.count(),
+            b3tool::affinity_cpu_count() > 0
+                ? std::format("{} cpus", b3tool::affinity_cpu_count())
+                : std::string{"unknown"});
+    run("parallel",
+        [&] { return blake3pp::hash_file(path.c_str(), sched, opts); });
+  }
+  return digests_agree ? 0 : 1;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -609,186 +978,22 @@ int main(int argc, char** argv) {
   opts.async = !no_async;
   opts.offload_submit = !inline_submit;
   opts.ioring = !no_ioring;
+  const bench_settings s{.opts = opts,
+                         .reps = reps,
+                         .cooldown_s = cooldown_s,
+                         .pool_threads = pool_threads,
+                         .seq_only = seq_only,
+                         .sweep = sweep,
+                         .null_rate = null_rate,
+                         .null_knee = null_knee,
+                         .trace_path = trace_path,
+                         .trace_agents = trace_agents};
   if (null_gib > 0) {
-        const std::uint64_t total = b3tool::gib_bytes(null_gib);
-    const std::size_t win =
-        blake3pp::detail::rounded_window_bytes(opts.window_bytes);
-    const unsigned threads =
-        pool_threads != 0 ? pool_threads : std::thread::hardware_concurrency();
-    std::vector<blake3pp::window_record> window_records;
-    std::vector<blake3pp::agent_record> agent_records;
-    std::optional<blake3pp::trace_buffer> trace;
-    blake3pp::file_io_options io_opts{
-        .window_bytes = opts.window_bytes,
-        .queue_depth = opts.queue_depth,
-        .direct_io = opts.direct_io,
-        .offload_submit = opts.offload_submit,
-        .ioring = opts.ioring};
-    const b3tool::modelled_device dev =
-        b3tool::modelled_device::at_rate(null_rate, null_knee, win);
-    if (!trace_path.empty()) {
-      const std::uint64_t n = b3tool::trace_windows(total, win);
-      window_records.resize(b3tool::trace_storage(n));
-      if (trace_agents) {
-        agent_records.resize(b3tool::trace_storage(n, threads));
-      }
-      trace.emplace(std::span{window_records}, std::span{agent_records});
-      io_opts.trace = &*trace;
-    }
-    const std::vector<std::byte> pattern(win, null_filler);
-    println(stdout,
-            "null source: {:.2f} GiB, window {} MiB, qd {}, {} threads",
-            null_gib, win >> 20, opts.queue_depth, threads);
-    if (dev.active()) {
-      println(stdout,
-              "  device: {:.1f} GiB/s, knee at qd {} ({:.3f} ms service, "
-              "{:.3f} ms latency)",
-              null_rate, null_knee, ms_of(dev.service()),
-              ms_of(dev.latency()));
-    }
-    // The arena the pool draws its work from, resolved the way every
-    // read entry point resolves it: from this machine's thread count.
-    const blake3pp::detail::pipeline_plan plan =
-        blake3pp::detail::plan_pipeline(
-            0, opts.window_bytes, opts.queue_depth, false, total,
-            blake3pp::detail::read_plan_budget_bytes(threads,
-                                                     opts.window_bytes));
-
-    // The digest this must produce: the same bytes, hashed in memory.
-    blake3pp::hasher expect;
-    for (std::uint64_t done = 0; done < total;) {
-      const auto n = static_cast<std::size_t>(
-          std::min<std::uint64_t>(win, total - done));
-      expect.update(std::span<const std::byte>{pattern.data(), n});
-      done += n;
-    }
-    const blake3pp::digest want = expect.finalize();
-
-    auto engine = engine_threads(threads);
-    auto sched = engine.scheduler();
-    b3tool::cooldown cooldown(cooldown_s, /*skip_first=*/true);
-    double best = 1e30;
-    blake3pp::digest got{};
-    kernel_deltas kernel;
-    for (int r = 0; r < reps; ++r) {
-      cooldown();
-      if (trace) {
-        trace->clear();
-      }
-      const kernel_counters kernel_before = read_kernel_counters();
-      null_driver drv({.async = true,
-                       .offload_submit = opts.offload_submit,
-                       .ioring = opts.ioring},
-                      plan.reads_in_flight, total, null_filler,
-                      plan.window_bytes * plan.windows, dev);
-      null_driver::file nf(drv);
-      blake3pp::hasher h;
-      const auto t0 = std::chrono::steady_clock::now();
-      blake3pp::detail::run_window_pipeline<blake3pp::default_stack_budget>(
-          h, drv, nf, sched, plan, {}, io_opts.trace);
-      got = h.finalize();
-      const auto t1 = std::chrono::steady_clock::now();
-      kernel = kernel_delta(kernel_before, read_kernel_counters());
-      best = std::min(best, std::chrono::duration<double>(t1 - t0).count());
-    }
-    println(stdout, "{:<10} {}   ({}...)  [{}]", "null",
-            b3tool::rate(total, best),
-            got.to_hex().substr(0, 16),
-            got == want ? "digest matches the in-memory hash"
-                        : "DIGEST MISMATCH");
-    if (trace) {
-      print_trace_summary(*trace, threads, 0.0,
-                          b3tool::gib_per_s(total, best), &kernel);
-      const std::string file = trace_file_name(trace_path, "null", false);
-      if (b3tool::write_chrome_trace(file, *trace, "blake3pp_bench_file null",
-                             threads)) {
-        println(stdout, "    trace written to {}", file);
-      }
-    }
-    return got == want ? 0 : 1;
+    return run_null_source(null_gib, s);
   }
-
-  // The write pipeline with the device removed: windows are generated on
-  // the pool and handed to a sink that completes them from poll(). What
-  // is left is the generator, the chain and the loop -- the ceiling a
-  // real drive is measured against, the mirror of --null-source.
   if (null_sink_gib > 0) {
-    const std::uint64_t total = b3tool::gib_bytes(null_sink_gib);
-    const std::size_t win =
-        blake3pp::detail::rounded_window_bytes(opts.window_bytes);
-    const unsigned threads =
-        pool_threads != 0 ? pool_threads : std::thread::hardware_concurrency();
-    const b3tool::modelled_device dev =
-        b3tool::modelled_device::at_rate(null_rate, null_knee, win);
-    const unsigned start_depth = blake3pp::detail::resolve_write_queue_depth(
-        opts.queue_depth, opts.window_bytes, threads);
-    println(stdout,
-            "null sink: {:.2f} GiB, window {} MiB, qd {}, {} threads",
-            null_sink_gib, win >> 20, start_depth, threads);
-    if (dev.active()) {
-      println(stdout,
-              "  device: {:.1f} GiB/s, knee at qd {} ({:.3f} ms service, "
-              "{:.3f} ms latency)",
-              null_rate, null_knee, ms_of(dev.service()),
-              ms_of(dev.latency()));
-    }
-    blake3pp::trace_buffer sink_trace{std::span<blake3pp::window_record>{}};
-
-    // The same generator blake3ppgen uses, so the fill costs what it
-    // costs there: an extended output seeks in O(1), so each window
-    // copies the reader and seeks its own offset.
-    blake3pp::hasher seed;
-    seed.update(std::span<const std::byte>{&null_filler, 1});
-    const blake3pp::output_reader stream = seed.finalize_xof();
-
-    auto engine = engine_threads(threads);
-    auto sched = engine.scheduler();
-    b3tool::cooldown cooldown(cooldown_s, /*skip_first=*/true);
-    double best = 1e30;
-    for (int r = 0; r < reps; ++r) {
-      cooldown();
-      // Size the pool exactly as the write scope will ask for it, so its
-      // reserve() is a no-op and no first-touch page fault lands inside
-      // the clock.
-      const unsigned windows = static_cast<unsigned>(std::min<std::uint64_t>(
-          blake3pp::detail::ceil_div(total, win), start_depth));
-      null_driver drv({.async = true,
-                       .offload_submit = opts.offload_submit,
-                       .ioring = opts.ioring},
-                      windows, total, null_filler, win * windows, dev);
-      null_driver::file nf(drv);
-      const auto t0 = std::chrono::steady_clock::now();
-      blake3pp::detail::run_write_pipeline(
-          drv, nf, sched,
-          [&stream](std::span<std::byte> out, std::uint64_t off) noexcept {
-            blake3pp::output_reader rd = stream;
-            rd.seek(off);
-            blake3pp::fill(rd, out);
-          },
-          total,
-          {.window_bytes = opts.window_bytes,
-           .queue_depth = start_depth,
-           .trace = &sink_trace,
-           .generator_threads = threads});
-      const auto t1 = std::chrono::steady_clock::now();
-      best = std::min(best, std::chrono::duration<double>(t1 - t0).count());
-    }
-    println(stdout, "{:<10} {}", "null sink",
-            b3tool::rate(total, best));
-    {
-      const auto& d = sink_trace.driver();
-      println(stdout,
-              "  device: {:.3f} ms per window over {} writes, generator "
-              "starved {:.3f} s",
-              d.transfers_landed > 0
-                  ? ms_of(d.device_wait) /
-                        static_cast<double>(d.transfers_landed)
-                  : 0.0,
-              d.transfers_landed, seconds_of(d.starved));
-    }
-    return 0;
+    return run_null_sink(null_sink_gib, s);
   }
-
   if (make_mib > 0) {
     path = make_test_file(make_mib);
     println(stdout, "created {} ({} MiB)", path, make_mib);
@@ -798,165 +1003,5 @@ int main(int argc, char** argv) {
     return b3tool::exit_usage;
   }
 
-  std::uint64_t bytes = 0;
-  {
-    blake3pp::detail::file_reader probe(
-        path.c_str(),
-        {.window_bytes = opts.window_bytes,
-         .queue_depth = opts.queue_depth,
-         .direct_io = opts.direct_io,
-         .async = opts.async,
-         .offload_submit = opts.offload_submit,
-         .ioring = opts.ioring});
-    bytes = probe.file_size();
-    println(stdout, "file: {} ({:.1f} MiB), backend: {}, window {} MiB, qd {}",
-            path, static_cast<double>(bytes) / (1024.0 * 1024.0),
-            probe.backend(), opts.window_bytes >> 20, opts.queue_depth);
-  }
-  if (sweep) {
-    io_sweep(path, bytes, opts, reps, cooldown_s, seq_only, pool_threads);
-    return 0;
-  }
-
-  // Trace storage sized for the file: one record per window as the
-  // reader rounds it, plus one, and with agents one record per pool
-  // thread per window, since a bulk invocation is at most one per thread.
-  const std::uint64_t n_windows = b3tool::trace_windows(bytes, opts.window_bytes);
-  std::vector<blake3pp::window_record> window_records;
-  std::vector<blake3pp::agent_record> agent_records;
-  std::optional<blake3pp::trace_buffer> trace;
-  const unsigned threads_for_trace =
-      pool_threads != 0 ? pool_threads : std::thread::hardware_concurrency();
-  if (!trace_path.empty()) {
-    window_records.resize(b3tool::trace_storage(n_windows));
-    if (trace_agents) {
-      agent_records.resize(b3tool::trace_storage(n_windows, threads_for_trace));
-    }
-    trace.emplace(std::span{window_records}, std::span{agent_records});
-    opts.trace = &*trace;
-    println(stdout, "trace: {} window records{}, JSON to {}",
-            window_records.size(),
-            trace_agents
-                ? std::format(" and {} agent records", agent_records.size())
-                : std::string{},
-            trace_path);
-  }
-
-  const bool cold = drop_caches();
-  println(stdout, "cache: {}",
-          cold ? "dropped before every rep"
-          : opts.direct_io
-              ? "not dropped (needs root or elevation); one untimed direct "
-                "pass first, so every timed pass meets the same cache"
-              : "NOT DROPPED (needs root or elevation): with --no-direct, "
-                "every rep after the first reads RAM, not the device");
-
-  // The raw-io pass below runs unconditionally and heats the machine, so
-  // the first hashing measurement must cool down too.
-  b3tool::cooldown cooldown(cooldown_s, /*skip_first=*/false);
-
-  // The control group: the identical pipeline delivering windows that are
-  // released unread. This is the device ceiling as seen through this
-  // backend, window and qd, and every hash row below is a fraction of it.
-  const auto raw_pass = [&] {
-    blake3pp::detail::file_reader r(
-        path.c_str(),
-        {.window_bytes = opts.window_bytes,
-         .queue_depth = opts.queue_depth,
-         .direct_io = opts.direct_io,
-         .async = opts.async,
-         .offload_submit = opts.offload_submit,
-         .ioring = opts.ioring});
-    auto w = r.next();
-    while (w.has_value()) {
-      r.release(w.value());
-      w = r.next();
-    }
-  };
-  // Direct I/O does not always bypass the cache: FreeBSD's UFS serves a
-  // direct read of cached data from the cache and does not keep it, so
-  // without a drop the first timed pass would read RAM and every later
-  // one the device. One untimed pass leaves the cache as every timed pass
-  // will find it.
-  if (!cold && opts.direct_io) {
-    raw_pass();
-  }
-  const double raw_s = best_cold_seconds(reps, cold, raw_pass);
-  println(stdout, "{:<10} {}   [device ceiling, no hashing]",
-          "raw io", b3tool::rate(bytes, raw_s));
-
-  // Each row: best of reps. When tracing, every rep starts from an empty
-  // buffer and the io-wq workers are read before and after it, so what is
-  // summarized and exported is the last rep alone.
-  // Every row hashes the same file, so their digests are one answer: the
-  // first row's is what the rest are held to, and a disagreement makes the
-  // run fail rather than print two hexes and a rate. Without it a wrong
-  // parallel digest reads as a successful benchmark.
-  blake3pp::digest expect{};
-  bool have_expect = false;
-  bool digests_agree = true;
-  const auto run = [&](const char* label, auto&& fn) {
-    cooldown();
-    blake3pp::digest d{};
-    std::map<std::string, std::uint64_t> iowq_before;
-    double iowq_cpu_s = 0.0;
-    kernel_counters kernel_before;
-    kernel_deltas kernel;
-    const double best = best_cold_seconds(
-        reps, cold, [&] { d = fn(); },
-        [&] {
-          if (trace) {
-            trace->clear();
-            iowq_before = iowq_cpu_ticks();
-            kernel_before = read_kernel_counters();
-          }
-        },
-        [&] {
-          if (trace) {
-            iowq_cpu_s = iowq_cpu_seconds(iowq_before, iowq_cpu_ticks());
-            kernel = kernel_delta(kernel_before, read_kernel_counters());
-          }
-        });
-    println(stdout, "{:<10} {}   ({}...)  [{:3.0f}% of raw]", label,
-            b3tool::rate(bytes, best),
-            d.to_hex().substr(0, 16), 100.0 * raw_s / best);
-    if (!have_expect) {
-      expect = d;
-      have_expect = true;
-    } else if (d != expect) {
-      digests_agree = false;
-      println(stdout,
-              "  DIGEST MISMATCH: {} hashed the same file as the row above "
-              "and got {} instead of {}",
-              label, d.to_hex(), expect.to_hex());
-    }
-    if (trace) {
-      print_trace_summary(
-          *trace, threads_for_trace, iowq_cpu_s,
-          b3tool::gib_per_s(bytes, best), &kernel);
-      const std::string file = trace_file_name(trace_path, label, !seq_only);
-      if (b3tool::write_chrome_trace(file, *trace,
-                             std::format("blake3pp_bench_file {}", label),
-                             threads_for_trace)) {
-        println(stdout, "    trace written to {}", file);
-      } else {
-        println(stderr, "    could not write {}", file);
-      }
-    }
-  };
-
-  run("seq", [&] { return blake3pp::hash_file(path.c_str(), opts); });
-
-  if (!seq_only) {
-    auto engine = engine_threads(pool_threads);
-    auto sched = engine.scheduler();
-    println(stdout, "parallel:   {} threads, affinity mask: {}",
-            engine.count(),
-            b3tool::affinity_cpu_count() > 0
-                ? std::format("{} cpus", b3tool::affinity_cpu_count())
-                : std::string{"unknown"});
-    run("parallel",
-        [&] { return blake3pp::hash_file(path.c_str(), sched, opts); });
-  }
-  return digests_agree ? 0 : 1;
+  return run_file(path, s);
 }
