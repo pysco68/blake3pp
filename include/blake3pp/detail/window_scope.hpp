@@ -1039,10 +1039,12 @@ class window_scope
     read_landed(w);
     absorb_head(w);
     const window_plan& p = w.plan;
-    w.compress.prepare_edge(ops_, w.view().data() + p.head_bytes,
-                            p.part_chunks, p.parts, p.first_chunk,
-                            h_.key_words(), h_.mode_flags(), inst_.trace(), w.index,
-                            file_index_);
+    w.compress.prepare_edge({.ops = ops_,
+                             .data = w.view().data() + p.head_bytes,
+                             .chunk_counter = p.first_chunk,
+                             .key = h_.key_words(),
+                             .flags = h_.mode_flags()},
+                            p.part_chunks, p.parts, compress_records_of(w));
     const std::span<tree_reducer::node> out(w.fold_nodes);
     const ex::inplace_stop_token tok = stop_source_.get_token();
     return stamped<std::size_t>(
@@ -1200,15 +1202,23 @@ class window_scope
   // the read has completed. Hence at() rather than view().
   // Not noexcept: prepare() grows the lane table for this window's shape.
   void prepare_compress(window& w) {
-    const bool fanned =
-        w.compress.prepare(ops_, w.at(), w.chunks,
-                           w.plan.first_chunk, h_.key_words(), h_.mode_flags(),
-                           inst_.trace(), w.index, file_index_);
+    const bool fanned = w.compress.prepare({.ops = ops_,
+                                            .data = w.at(),
+                                            .chunk_counter = w.plan.first_chunk,
+                                            .key = h_.key_words(),
+                                            .flags = h_.mode_flags()},
+                                           w.chunks, compress_records_of(w));
     // update_file only reaches the pipeline for windows big enough to fan
     // out; a window that is not is exactly what the fallback path exists
     // for.
     assert(fanned && "a window too small to fan out reached the pipeline");
     (void)fanned;
+  }
+
+  // What window w's compress stage records, for either shape of window.
+  [[nodiscard]] compress_records compress_records_of(
+      const window& w) const noexcept {
+    return {.buf = inst_.trace(), .window = w.index, .file = file_index_};
   }
 
   // Not noexcept, for the reason insert_edge_nodes() gives.

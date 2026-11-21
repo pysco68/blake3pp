@@ -216,6 +216,26 @@ template <bool Traced, class Scheduler, stack_budget Budget,
 }
 
 
+// What a window's compress stage hashes: the kernel table, the window's
+// bytes from its first tree chunk, that chunk's absolute counter, and the
+// mode's key and flags. The key is borrowed only until prepare() or
+// prepare_edge() returns; the stage copies it.
+struct compress_input {
+  const kern::kernel_ops* ops;
+  const std::byte* data;
+  std::uint64_t chunk_counter;
+  std::span<const std::uint32_t, 8> key;
+  std::uint32_t flags;
+};
+
+// Where a window's compress stage records: the trace buffer, or none,
+// and the window and file ids its records carry.
+struct compress_records {
+  trace_buffer* buf = nullptr;
+  std::uint64_t window = 0;
+  std::uint32_t file = 0;
+};
+
 // One window's compress stage, and everything it touches.
 //
 // A window's compress stage keeps the part table and the pull counter in its
@@ -229,6 +249,7 @@ template <bool Traced, class Scheduler, stack_budget Budget,
 // concurrent calls write disjoint slots of cvs.
 template <stack_budget Budget>
 struct window_compress {
+  // The window being compressed, set by prepare() or prepare_edge().
   const kern::kernel_ops* ops = nullptr;
   const std::byte* data = nullptr;
   std::uint64_t chunk_counter = 0;
@@ -237,38 +258,42 @@ struct window_compress {
   std::size_t n_parts = 0;
   std::array<std::uint32_t, 8> key{};
   std::uint32_t flags = 0;
-
-  // One CV per part on the edge path, one per group on the grouped one;
-  // what the fold after the bulk reads. Zero-initialised here rather than
-  // by whoever owns the window: a stopped run's fold reads the slots no
-  // agent reached, and a window_compress declared directly (as the tests
-  // do) has no container to do it for it.
-  part_cvs<Budget> cvs{};
-  std::atomic<std::size_t> next{0};   // the agents pull their parts from here
-  std::array<std::uint32_t, 8> cv{};  // where the fold leaves the window's CV
-  part_trace pt{nullptr, 0, 0, 0};
-
-  // The grouped reduction of a full window (fold_group_parts). Each part
-  // leaves its `width` chaining values in lanes, at i * width; the agent
-  // whose part completes a group folds that group's slots into cvs[g].
-  // lanes holds n_parts * width CVs, grown on the first window that
-  // needs the size and kept, 512 KiB at most for the default budget on
-  // a 16-lane kernel; the rest of the window's state is fixed-size.
+  // The grouped reduction of a full window (fold_group_parts): each part
+  // leaves its `width` chaining values in lanes, at i * width, and the
+  // agent whose part completes a group folds that group's slots into
+  // cvs[g]. False on an edge window, whose parts each leave one CV.
   bool grouped = false;
   std::size_t group = 0;  // parts per group
   std::size_t width = 0;  // CVs per part: the kernel's simd_degree
+
+  // Scratch, reused by every window that passes through. cvs holds one CV
+  // per part on the edge path and one per group on the grouped one, what
+  // the fold after the bulk reads; zero-initialised here rather than by
+  // whoever owns the window, because a stopped run's fold reads the slots
+  // no agent reached, and a window_compress declared on its own has no
+  // container to do it for it. lanes holds n_parts *
+  // width CVs, grown on the first window that needs the size and kept,
+  // 512 KiB at most for the default budget on a 16-lane kernel; the rest
+  // is fixed-size.
+  part_cvs<Budget> cvs{};
   std::vector<std::array<std::uint32_t, 8>> lanes;
+  std::array<std::uint32_t, 8> cv{};  // where the fold leaves the window's CV
+
+  // Reset for every window: the agents pull their parts from next, done
+  // counts each group's finished parts, and pt is what a traced run
+  // records.
+  std::atomic<std::size_t> next{0};
   std::array<std::atomic<std::uint32_t>,
              std::max<std::size_t>(1, Budget.parts() / fold_group_parts)>
       done;
+  part_trace pt{nullptr, 0, 0, 0};
 
   window_compress() = default;
   window_compress(const window_compress&) = delete;
   window_compress& operator=(const window_compress&) = delete;
 
-  // Takes a full, counter-aligned window. False means it is too small to
-  // fan out and belongs on the sequential path, the same verdict
-  // a window's compress stage reaches.
+  // Takes a full, counter-aligned window of `chunks` chunks. False means it
+  // is too small to fan out and belongs on the sequential path.
   //
   // Not noexcept: the lane table grows here, on the first window of a run
   // that needs the size, so this is where a run out of memory surfaces.
@@ -280,12 +305,8 @@ struct window_compress {
   //      gets it from rounded_window_bytes(), which bit_floors.
   // @throws std::logic_error if it is not a power of two: the parts would
   //         then leave chunks % p chunks out of the digest.
-  [[nodiscard]] bool prepare(const kern::kernel_ops* o, const std::byte* d,
-                             std::size_t chunks, std::uint64_t counter,
-                             std::span<const std::uint32_t, 8> k,
-                             std::uint32_t f, trace_buffer* buf,
-                             std::uint64_t window_id,
-                             std::uint32_t file_id = 0) {
+  [[nodiscard]] bool prepare(const compress_input& in, std::size_t chunks,
+                             const compress_records& rec = {}) {
     require(chunks > 0 && std::has_single_bit(chunks),
             "window_compress::prepare(): a window that is not a power-of-two "
             "number of chunks");
@@ -293,10 +314,10 @@ struct window_compress {
     if (p >= chunks) {
       return false;
     }
-    set_window(o, d, counter, p, chunks / p, k, f, buf, window_id, file_id);
+    set_window(in, p, chunks / p, rec);
     grouped = true;
     group = std::min(fold_group_parts, n_parts);
-    width = simd_degree(o);
+    width = simd_degree(in.ops);
     if (lanes.size() < n_parts * width) {
       lanes.resize(n_parts * width);
     }
@@ -308,14 +329,10 @@ struct window_compress {
 
   // An edge window: the caller says how big a part is and how many of
   // them belong to the tree, because the rest of the window is the
-  // hasher's own. counter is the absolute chunk of part 0.
+  // hasher's own. in.chunk_counter is the absolute chunk of part 0.
   // @throws std::logic_error if parts exceeds what the budget's table holds.
-  void prepare_edge(const kern::kernel_ops* o, const std::byte* d,
-                    std::size_t part_chunks, std::size_t parts,
-                    std::uint64_t counter,
-                    std::span<const std::uint32_t, 8> k, std::uint32_t f,
-                    trace_buffer* buf, std::uint64_t window_id,
-                    std::uint32_t file_id = 0) {
+  void prepare_edge(const compress_input& in, std::size_t part_chunks,
+                    std::size_t parts, const compress_records& rec = {}) {
     // Checked in every build: the table is a fixed Budget.parts() entries
     // inside this object, and a part past the end writes through the
     // members that follow it. The two callers derive `parts` from the
@@ -324,31 +341,8 @@ struct window_compress {
     require(parts <= Budget.parts(),
             "window_compress::prepare_edge(): more parts than the stack "
             "budget's table holds");
-    set_window(o, d, counter, part_chunks, parts, k, f, buf, window_id,
-               file_id);
+    set_window(in, part_chunks, parts, rec);
     grouped = false;
-  }
-
-  void set_window(const kern::kernel_ops* o, const std::byte* d,
-                  std::uint64_t counter, std::size_t part_chunks,
-                  std::size_t parts, std::span<const std::uint32_t, 8> k,
-                  std::uint32_t f, trace_buffer* buf,
-                  std::uint64_t window_id, std::uint32_t file_id) noexcept {
-    ops = o;
-    data = d;
-    chunk_counter = counter;
-    num_chunks = parts * part_chunks;
-    part = part_chunks;
-    n_parts = parts;
-    std::ranges::copy(k, key.begin());
-    flags = f;
-    next.store(0, std::memory_order_relaxed);
-    pt.buf = buf;
-    pt.window = window_id;
-    pt.file = file_id;
-    pt.part_chunks = static_cast<std::uint32_t>(part_chunks);
-    pt.busy_ns.store(0, std::memory_order_relaxed);
-    pt.active.store(0, std::memory_order_relaxed);
   }
 
   // How many CVs the fold after the bulk reduces.
@@ -378,6 +372,26 @@ struct window_compress {
       fold_sibling_cvs(ops, std::span{lanes}.subspan(g * group * width, group * width),
                        key, flags, cvs[g]);
     }
+  }
+
+ private:
+  void set_window(const compress_input& in, std::size_t part_chunks,
+                  std::size_t parts, const compress_records& rec) noexcept {
+    ops = in.ops;
+    data = in.data;
+    chunk_counter = in.chunk_counter;
+    num_chunks = parts * part_chunks;
+    part = part_chunks;
+    n_parts = parts;
+    std::ranges::copy(in.key, key.begin());
+    flags = in.flags;
+    next.store(0, std::memory_order_relaxed);
+    pt.buf = rec.buf;
+    pt.window = rec.window;
+    pt.file = rec.file;
+    pt.part_chunks = static_cast<std::uint32_t>(part_chunks);
+    pt.busy_ns.store(0, std::memory_order_relaxed);
+    pt.active.store(0, std::memory_order_relaxed);
   }
 };
 

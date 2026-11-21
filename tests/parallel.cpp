@@ -548,9 +548,12 @@ TEST_CASE("the window compress stage produces the window's chaining value") {
 
     hasher via_stage;
     detail::window_compress<default_stack_budget> w;
-    REQUIRE(w.prepare(ops, input.data(), window_chunks, 0,
-                      via_stage.key_words(), via_stage.mode_flags(), nullptr,
-                      0));
+    REQUIRE(w.prepare({.ops = ops,
+                       .data = input.data(),
+                       .chunk_counter = 0,
+                       .key = via_stage.key_words(),
+                       .flags = via_stage.mode_flags()},
+                      window_chunks));
     CHECK(w.n_parts > 1);
     CHECK(w.group == std::min<std::size_t>(detail::fold_group_parts,
                                            w.n_parts));
@@ -582,10 +585,13 @@ TEST_CASE("the traced compress stage computes the same chaining value") {
   trace_buffer buf(window_records, agent_records);
   detail::window_compress<default_stack_budget> plain;
   detail::window_compress<default_stack_budget> traced;
-  REQUIRE(plain.prepare(ops, input.data(), window_chunks, 0, h.key_words(),
-                        h.mode_flags(), nullptr, 0));
-  REQUIRE(traced.prepare(ops, input.data(), window_chunks, 0, h.key_words(),
-                         h.mode_flags(), &buf, 7));
+  const detail::compress_input in{.ops = ops,
+                                  .data = input.data(),
+                                  .chunk_counter = 0,
+                                  .key = h.key_words(),
+                                  .flags = h.mode_flags()};
+  REQUIRE(plain.prepare(in, window_chunks));
+  REQUIRE(traced.prepare(in, window_chunks, {.buf = &buf, .window = 7}));
 
   auto a = ex::sync_wait(detail::compress_on<false>(sched, plain));
   auto b = ex::sync_wait(detail::compress_on<true>(sched, traced));
