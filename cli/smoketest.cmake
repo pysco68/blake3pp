@@ -118,8 +118,16 @@ endmacro()
 
 if(CASE STREQUAL "version")
   run_sum(out res ARGS --version)
-  if(NOT res EQUAL 0 OR NOT out MATCHES "blake3ppsum")
+  if(NOT res EQUAL 0 OR NOT out MATCHES "^blake3ppsum \\(blake3pp ")
     message(FATAL_ERROR "--version failed (rc=${res}): ${out}")
+  endif()
+  # blake3ppgen reports the same build, under its own name.
+  run_gen(ARGS --version OUTPUT_VARIABLE gout RESULT_VARIABLE gres)
+  string(REGEX REPLACE "^[^\n]*\n" "" sum_rest "${out}")
+  string(REGEX REPLACE "^[^\n]*\n" "" gen_rest "${gout}")
+  if(NOT gres EQUAL 0 OR NOT gout MATCHES "^blake3ppgen \\(blake3pp "
+     OR NOT gen_rest STREQUAL sum_rest)
+    message(FATAL_ERROR "blake3ppgen --version (rc=${gres}): ${gout}")
   endif()
 
 elseif(CASE STREQUAL "empty_stdin")

@@ -110,6 +110,7 @@ blake3ppgen [OPTIONS]
 
 OPTIONS:
   -h,     --help              Print this help message and exit
+          --version           Display program version information and exit
           --seed TEXT Excludes: --seed-file
                               seed string
           --seed-file TEXT Excludes: --seed

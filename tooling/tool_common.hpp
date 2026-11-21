@@ -12,6 +12,7 @@
 #include <map>
 #include <new>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -196,6 +197,54 @@ inline const CLI::CheckedTransformer& arch_transformer() {
     names += blake3pp::to_string(e, d);
   }
   return "no " + (names.empty() ? std::string("async") : names) + " queue";
+}
+
+// What --version prints for `tool`: the library's version and providers,
+// the kernel variants compiled in and which this CPU runs, and the I/O
+// engines compiled in and which this kernel grants.
+[[nodiscard]] inline std::string version_text(std::string_view tool) {
+  std::string variants;
+  for (const auto a : blake3pp::compiled_arches()) {
+    std::format_to(std::back_inserter(variants), " {}{}",
+                   blake3pp::to_string(a),
+                   blake3pp::is_available(a) ? "" : "[no cpu support]");
+  }
+  // Variants the CPU supports that this binary does not carry (e.g.
+  // xthead on T-Head silicon in a build whose compiler could not express
+  // it). The line is printed only when there are any.
+  std::string uncompiled;
+  for (const auto a : blake3pp::all_arches()) {
+    if (a != blake3pp::arch::auto_detect && blake3pp::cpu_supports(a) &&
+        !blake3pp::is_available(a)) {
+      std::format_to(std::back_inserter(uncompiled), " {}",
+                     blake3pp::to_string(a));
+    }
+  }
+  // The I/O engines in the same form: those the build carries, which of
+  // them this kernel grants, and what a fresh open engages. Whether a
+  // given FILE keeps the engine and bypasses the cache needs an open;
+  // probe_file_io() answers that.
+  std::string engines;
+  for (const auto e : blake3pp::compiled_io_engines()) {
+    std::format_to(std::back_inserter(engines), " {}{}",
+                   blake3pp::to_string(e),
+                   blake3pp::is_available(e) ? "" : "[no os support]");
+  }
+  std::string text = std::format(
+      "{} (blake3pp {})\n"
+      "simd provider: {}\n"
+      "execution provider: {}\n"
+      "variants:{} (auto -> {})",
+      tool, blake3pp::version(), blake3pp::simd_provider(),
+      blake3pp::execution_provider(), variants,
+      blake3pp::to_string(blake3pp::best_available()));
+  if (!uncompiled.empty()) {
+    std::format_to(std::back_inserter(text),
+                   "\ncpu also supports:{} (not compiled in)", uncompiled);
+  }
+  std::format_to(std::back_inserter(text), "\nio engines:{} (auto -> {})",
+                 engines, blake3pp::to_string(blake3pp::best_io_engine()));
+  return text;
 }
 
 // Whether the file at `path` is worth starting a compute pool for:

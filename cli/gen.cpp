@@ -216,6 +216,8 @@ int run_main(int argc, char** argv) {
   CLI::App app{
       "Deterministic seekable byte stream from BLAKE3 extended output.\n"
       "The same seed always yields the same stream; --seek is O(1)."};
+  app.set_version_flag("--version",
+                       [] { return b3tool::version_text("blake3ppgen"); });
 
   // seed
   auto* seed_opt = app.add_option("--seed", seed, "seed string");
