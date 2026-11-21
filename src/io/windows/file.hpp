@@ -164,7 +164,8 @@ struct win_file {
   //    plain again by set_size() once the file is complete.
   // The sparse flag has to precede the preallocation for the range to be
   // a hole, and a valid data length can only be set on a file that is not
-  // sparse.
+  // sparse, so a SetFileValidData that fails with the privilege granted
+  // leaves the file neither, and the writes zero-fill.
   void open_file(const std::filesystem::path& path,
                  const file_open_options& how) {
     access = how.write ? GENERIC_WRITE : GENERIC_READ;

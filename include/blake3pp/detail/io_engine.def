@@ -58,14 +58,13 @@ BLAKE3PP_IO_ENGINE(gcd, "gcd", "gcd-write", 40, 1)
 /// the process runs.
 BLAKE3PP_IO_ENGINE(aio, "aio", "aio", 50, 1)
 /// Synchronous positional POSIX I/O: pread/pwrite on I/O threads of the
-/// library's own, with the O_DIRECT reopen where the platform offers it. Every
-/// POSIX async engine degrades to this, and it is the whole engine on a
-/// POSIX system with none of them.
+/// library's own, with the O_DIRECT reopen where the platform offers it.
+/// Every POSIX async engine degrades to this, and it is the whole engine
+/// on a POSIX system with none of them.
 BLAKE3PP_IO_ENGINE(posix_sync, "pread", "pwrite", 60, 0)
 /// Synchronous Windows I/O: ReadFile/WriteFile on I/O threads of the
 /// library's own, with FILE_FLAG_NO_BUFFERING where it was asked for and
-/// granted. Both
-/// Windows async engines degrade to this.
+/// granted. Both Windows async engines degrade to this.
 BLAKE3PP_IO_ENGINE(win_sync, "readfile", "writefile", 70, 0)
 /// Buffered C stdio: the portable floor for a platform with none of the
 /// above (wasm, say). Nothing degrades to it; it is the fixed answer

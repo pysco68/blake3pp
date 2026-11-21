@@ -76,7 +76,7 @@ result.
 ## A few more examples
 
 ```cpp
-// A buffer, one line. Anything span-like, or a string_view.
+// A buffer, one line: a span of std::byte, or a string_view.
 blake3pp::digest d = blake3pp::hash(payload);
 std::println("{}", d.to_hex());
 
@@ -143,8 +143,9 @@ way, per feature, at startup.
 Every build also carries a scalar kernel as the last rung and as the
 oracle the wide kernels are tested against. Each feature degrades
 independently at runtime: an engine the OS refuses falls back to
-synchronous `pread`/`pwrite` and then to stdio, a filesystem that will
-not serve unbuffered reads is read through the cache, and the tools
+synchronous `pread`/`pwrite` on I/O threads of the library's own, a
+filesystem that will not serve unbuffered reads is read through the cache,
+and the tools
 print the rung that actually ran rather than the one that was asked for.
 
 CI releases twelve archives: the six static Linux ones, both Windows

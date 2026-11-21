@@ -23,8 +23,9 @@
 /// Reads still overlap hashing here (the reader is asynchronous); what is
 /// sequential is the compute. The scheduler-taking overloads, which fan
 /// each window out over cores, and update_stream() for pipes and standard
-/// input live in parallel_io.hpp, the one public header that needs
-/// stdexec/beman/std::execution.
+/// input live in parallel_io.hpp, which, like parallel.hpp and
+/// async_io.hpp, needs an execution provider (stdexec, beman or
+/// std::execution).
 ///
 /// std::filesystem::path is the path currency throughout (string literals
 /// and std::string convert implicitly). Each entry point follows the
@@ -77,7 +78,8 @@ struct file_io_options {
   /// buffered reads where it does not. A file below 512 KiB
   /// (detail::min_pipeline_bytes) is read through the page cache either
   /// way: it runs without the pipeline, and buffered is the faster read
-  /// there by 5-10%.
+  /// there, by 5-10% on a four-drive PCIe 5 stripe (the figures are at
+  /// detail::min_pipeline_bytes).
   bool direct_io = true;
   /// Issue each read on the kernel's I/O worker threads instead of inline
   /// in the submitting thread (Linux: io_uring's IOSQE_ASYNC). Issuing a

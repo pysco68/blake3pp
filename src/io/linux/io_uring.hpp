@@ -8,8 +8,11 @@
 // lanes. Internal to src/io/, never installed.
 //
 // Registered buffers (IORING_REGISTER_BUFFERS + IORING_OP_READ_FIXED)
-// are not used: they measured 28-38% slower than plain reads in every
-// round of a four-round alternating run on Linux 6.8 over virtio-scsi.
+// are not used: on a Linux 6.8 VM over virtio-scsi they read slower than
+// plain reads in every round of a four-round alternating run, and on the
+// four-drive PCIe 5 stripe on kernel 7.0 the hand-off to io-wq
+// (offload_submit) recovered the submitter's cost where registration did
+// not.
 
 #if defined(__linux__)
 

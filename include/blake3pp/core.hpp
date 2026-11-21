@@ -290,8 +290,9 @@ class hasher {
   /// message and the top parent for any longer one, and only the caller
   /// knows which it will be. Told that the message ends here, the final
   /// chunk joins a wide batch instead of being compressed a block at a
-  /// time, which is worth about 1.4x on messages of a few chunks (8 KiB,
-  /// 2.04 -> 2.83 GiB/s on avx2).
+  /// time, which on a message of a few chunks is a large share of its
+  /// time: 8 KiB messages 2.04 -> 2.83 GiB/s on the AVX2 kernel (Zen 3+,
+  /// ABBA, best of 5; docs/performance.md, "What was tried").
   ///
   /// The statement is not binding: a further update() simply means the
   /// message did not end here, and the held subtree goes back on the stack

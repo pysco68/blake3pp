@@ -142,9 +142,8 @@ constexpr std::array<io_engine, rung_depth<rung::native_io_context>()>
       return out;
     }();
 
-// The invariants, as static_asserts. This file used to assert them at
-// runtime, and -DNDEBUG is in every lane of the real build, so those
-// never executed anywhere.
+// The invariants, as static_asserts: -DNDEBUG is in every lane of the
+// real build, so a runtime assert here would never execute.
 
 // A ladder descends: each rung defers to one the table ranks below it.
 // That is what makes the chain from the engaged rung down equal to the
@@ -199,9 +198,7 @@ rung::rung_verdict probe_engaged_rung() noexcept {
     // Windows would not create, an eventfd there was no descriptor
     // for. The synchronous rung needs nothing, so that is the answer,
     // and it is not settled -- a resource failure, and the next caller
-    // may get the engine. This clause used to cache it, which reported
-    // that a machine had no completion port because one CreateEvent
-    // failed.
+    // may get the engine.
     return {ladder.back(), false};
   }
 }

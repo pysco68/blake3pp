@@ -111,9 +111,9 @@ class deferred_ops {
 // The pipeline admits windows, returns finished windows to the pool and
 // feeds the reducer between two polls, so a whole window's pread inside
 // poll() stalls all of it for as long as the device takes. With the
-// pread inside poll(), 855 ms of a 1040 ms run was finished hash work
-// waiting for the polling thread, against 8 ms through io_uring on the
-// same file.
+// pread inside poll(), most of a run's wall clock was finished hash work
+// waiting for the polling thread; through io_uring on the same file that
+// wait all but disappeared.
 //
 // A lane performs the transfer and nothing else. The callback still runs
 // only inside poll(), on the thread that called it.

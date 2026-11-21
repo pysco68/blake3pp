@@ -67,8 +67,10 @@ struct file_open_options {
   // Writes with a preallocation, Windows only: declare the preallocated
   // range valid without zeroing it (SetFileValidData), which needs
   // SeManageVolumePrivilege and enables it on the process token. Where
-  // that cannot be had the file is made sparse instead, which is also
-  // what a write without this does; see windows/file.hpp. Unix file
+  // the privilege cannot be had the file is made sparse instead, which is
+  // also what a write without this does; with the privilege, a
+  // SetFileValidData that fails leaves the file neither, and NTFS
+  // zero-fills ahead of the writes. See windows/file.hpp. Unix file
   // systems preallocate unwritten extents that read as zeros for free,
   // so the flag means nothing there.
   bool waive_zero_fill = false;
