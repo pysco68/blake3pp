@@ -468,11 +468,15 @@ int run_main(int argc, char** argv) {
   // No larger than what --length leaves to write.
   std::vector<std::byte> buf(remaining.take(
       pool.parallel() ? parallel_buffer : b3tool::stream_buffer_bytes));
+  // With --hex, the text of one buffer, written into the same storage
+  // every time.
+  std::vector<char> text(hex ? 2 * buf.size() : 0);
   while (!remaining.exhausted()) {
     const std::size_t take = remaining.take(buf.size());
     fill(std::span{buf}.first(take));
     if (hex) {
-      const std::string line = blake3pp::to_hex(std::span{buf}.first(take));
+      const std::span<char> line = std::span{text}.first(2 * take);
+      blake3pp::to_hex(std::span{buf}.first(take), line);
       if (std::fwrite(line.data(), 1, line.size(), stdout) != line.size()) {
         return write_failed();
       }
