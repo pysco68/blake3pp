@@ -59,6 +59,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
+#include <optional>
 
 #if defined(__linux__)
 #define BLAKE3PP_RISCV64_LINUX 1
@@ -113,23 +114,23 @@ namespace blake3pp::detail {
 namespace {
 
 #if defined(BLAKE3PP_RISCV64_LINUX)
-long hwprobe_one(std::int64_t key, std::uint64_t* value) noexcept {
+// One hwprobe key's value, or nothing where the kernel cannot say.
+std::optional<std::uint64_t> hwprobe_one(std::int64_t key) noexcept {
 #if defined(BLAKE3PP_TEST_PROBE_SHAPES)
   if (test::g_machine.active) {
     const test::machine& m = test::g_machine;
     if (!m.hwprobe) {
-      return -1;
+      return std::nullopt;
     }
     switch (key) {
-      case RISCV_HWPROBE_KEY_MVENDORID: *value = m.mvendorid; return 0;
-      case RISCV_HWPROBE_KEY_IMA_EXT_0: *value = m.ima_ext_0; return 0;
+      case RISCV_HWPROBE_KEY_MVENDORID: return m.mvendorid;
+      case RISCV_HWPROBE_KEY_IMA_EXT_0: return m.ima_ext_0;
       case RISCV_HWPROBE_KEY_VENDOR_EXT_THEAD_0:
         if (!m.vendor_key) {
-          return -1;
+          return std::nullopt;
         }
-        *value = m.vendor_ext_thead_0;
-        return 0;
-      default: return -1;
+        return m.vendor_ext_thead_0;
+      default: return std::nullopt;
     }
   }
 #endif
@@ -142,10 +143,9 @@ long hwprobe_one(std::int64_t key, std::uint64_t* value) noexcept {
   // An unknown key comes back as key=-1 with value=0, an old kernel as
   // ENOSYS; both mean "not detectable" and therefore "absent".
   if (rc != 0 || pair.key != key) {
-    return -1;
+    return std::nullopt;
   }
-  *value = pair.value;
-  return 0;
+  return pair.value;
 }
 
 bool hwcap_has_v() noexcept {
@@ -329,16 +329,16 @@ const vec_state& base_probe() noexcept {
   static const vec_state s = [] {
     vec_state st{};
     // Rung 1: the authoritative answer, where the kernel is new enough.
-    std::uint64_t vendor = 0;
-    if (hwprobe_one(RISCV_HWPROBE_KEY_VENDOR_EXT_THEAD_0, &vendor) == 0 &&
-        (vendor & RISCV_HWPROBE_VENDOR_EXT_XTHEADVECTOR) != 0) {
+    if (const std::optional<std::uint64_t> thead =
+            hwprobe_one(RISCV_HWPROBE_KEY_VENDOR_EXT_THEAD_0);
+        thead && (*thead & RISCV_HWPROBE_VENDOR_EXT_XTHEADVECTOR) != 0) {
       st.xthead = true;
       return st;
     }
     const bool hwcap_v = hwcap_has_v();
-    std::uint64_t ima = 0;
-    if (hwprobe_one(RISCV_HWPROBE_KEY_IMA_EXT_0, &ima) == 0) {
-      if ((ima & RISCV_HWPROBE_IMA_V) != 0) {
+    if (const std::optional<std::uint64_t> ima =
+            hwprobe_one(RISCV_HWPROBE_KEY_IMA_EXT_0)) {
+      if ((*ima & RISCV_HWPROBE_IMA_V) != 0) {
         // Kernel vouches for ratified V: vector CSRs are safe to read.
         unsigned long vlenb = 0;
         asm volatile(".option push\n\t"
@@ -348,17 +348,15 @@ const vec_state& base_probe() noexcept {
             : "=r"(vlenb));
         st.rvv = vlenb != 0;
         st.vlenb = vlenb;
-        st.zvbb = st.rvv && (ima & RISCV_HWPROBE_EXT_ZVBB) != 0;
-      } else if (hwcap_v &&
-                 hwprobe_one(RISCV_HWPROBE_KEY_MVENDORID, &vendor) == 0 &&
-                 vendor == BLAKE3PP_MVENDORID_THEAD) {
+        st.zvbb = st.rvv && (*ima & RISCV_HWPROBE_EXT_ZVBB) != 0;
+      } else if (hwcap_v && hwprobe_one(RISCV_HWPROBE_KEY_MVENDORID) ==
+                                BLAKE3PP_MVENDORID_THEAD) {
         // Rung 2: HWCAP says V, hwprobe says no V, the core is T-Head:
         // a vendor kernel reporting draft 0.7.1 as V. Pure syscall
         // evidence, so it stays in default detection.
         st.xthead = true;
-      } else if (!hwcap_v &&
-                 hwprobe_one(RISCV_HWPROBE_KEY_MVENDORID, &vendor) == 0 &&
-                 vendor == BLAKE3PP_MVENDORID_THEAD) {
+      } else if (!hwcap_v && hwprobe_one(RISCV_HWPROBE_KEY_MVENDORID) ==
+                                 BLAKE3PP_MVENDORID_THEAD) {
         // Rung 2.5 SHAPE, the SG2042 6.6-pioneer. hwprobe exists but
         // predates the vendor key, and the kernel advertises no V
         // ANYWHERE: no hwcap bit, no IMA_V.
