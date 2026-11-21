@@ -412,12 +412,16 @@ TEST_CASE("parallel fill matches the sequential output stream") {
   CHECK(got == expected);
 }
 
-TEST_CASE("parallel hash is deterministic across runs") {
+// Repeated, because the pool's scheduling differs from run to run, and
+// held each time to the sequential digest, a path that shares no
+// scheduling with it.
+TEST_CASE("parallel hash agrees with the sequential one on every run") {
   auto sched = blake3pp::get_parallel_scheduler();
   const auto input = make_input(8 * 1024 * 1024 + 7);
-  const auto first = blake3pp::hash(input, sched);
-  for (int r = 0; r < 5; ++r) {
-    CHECK(blake3pp::hash(input, sched) == first);
+  const auto expected = blake3pp::hash(input);
+  for (int r = 0; r < 6; ++r) {
+    CAPTURE(r);
+    CHECK(blake3pp::hash(input, sched) == expected);
   }
 }
 

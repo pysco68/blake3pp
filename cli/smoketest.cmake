@@ -660,19 +660,22 @@ elseif(CASE STREQUAL "derive_key")
   endif()
 
 elseif(CASE STREQUAL "gen_deterministic")
+  # The stream for a seed is BLAKE3's extended output of the seed's bytes.
+  # The expected value comes from the upstream C implementation (BLAKE3
+  # 1.8.6, portable build): blake3_hasher_update("smoke") and 64 bytes of
+  # blake3_hasher_finalize().
   run_gen(ARGS --seed smoke --length 64 --hex
     OUTPUT_VARIABLE a RESULT_VARIABLE r1)
-  run_gen(ARGS --seed smoke --length 64 --hex
-    OUTPUT_VARIABLE b RESULT_VARIABLE r2)
-  if(NOT r1 EQUAL 0 OR NOT r2 EQUAL 0 OR NOT a STREQUAL b)
-    message(FATAL_ERROR "gen is not deterministic")
+  if(NOT r1 EQUAL 0 OR NOT a MATCHES
+     "^1a33b06ea45e7012643bbdb22e58add6a60b2b2028c23e1e73b36e9b3cfa12acb57e5ab2bc4639398a0954d02d4749389ec0c3b05089ae199cf2890fd15e8367\r?\n$")
+    message(FATAL_ERROR "gen --seed smoke differs from upstream BLAKE3: ${a}")
   endif()
   # Cross-check the tools: gen of the empty seed at length 32 IS the
   # blake3 digest of empty input.
   run_gen(ARGS --length 32 --hex
     OUTPUT_VARIABLE g RESULT_VARIABLE r3)
   if(NOT r3 EQUAL 0 OR NOT g MATCHES
-     "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262")
+     "^af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262\r?\n$")
     message(FATAL_ERROR "gen of empty seed != blake3 of empty input: ${g}")
   endif()
 
