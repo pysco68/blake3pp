@@ -310,48 +310,14 @@ class basic_io_context {
     host_.loop().run_until(
         status,
         [&] {
-          // Operations started since the last pass, from any thread,
-          // join the list here, on the running thread.
-          for (detail::pipeline_node* n =
-                   pending_.exchange(nullptr, std::memory_order_acquire);
-               n != nullptr;) {
-            detail::pipeline_node* const next = n->next;
-            n->next = head_;
-            head_ = n;
-            ++live_;
-            n = next;
-          }
-          if (stop_.load(std::memory_order_acquire)) {
-            for (detail::pipeline_node* n = head_; n != nullptr; n = n->next) {
-              n->request_stop();
-            }
-          }
-          // One round each, then the finished ones are reported. A
-          // report may start another operation, which is why the walk
-          // and the reporting are separate passes: link() writes head_.
-          detail::pipeline_node* done = nullptr;
-          detail::pipeline_node** link = &head_;
-          unsigned owed = 0;
-          while (*link != nullptr) {
-            detail::pipeline_node* const n = *link;
-            n->round();
-            if (n->finished()) {
-              *link = n->next;
-              --live_;
-              n->next = done;
-              done = n;
-            } else {
-              owed += n->outstanding();
-              link = &n->next;
-            }
-          }
-          while (done != nullptr) {
-            detail::pipeline_node* const n = done;
-            done = n->next;
-            n->next = nullptr;
-            n->report();  // may destroy n, and may start another
-          }
-          status.outstanding = owed;
+          adopt_pending();
+          forward_stop();
+          // Every live operation runs before any completion is reported.
+          // An operation a report starts goes onto pending_ (link()) and
+          // is adopted on the next pass, never into this one.
+          const rounds r = run_rounds();
+          report_finished(r.done);
+          status.outstanding = r.owed;
           // A report may have started another operation; it is pending,
           // not live, so the list is consulted too.
           status.done =
@@ -372,6 +338,68 @@ class basic_io_context {
     // they, plus anything started while the stop stands, must still see it.
     if (live_ == 0 && pending_.load(std::memory_order_acquire) == nullptr) {
       stop_.store(false, std::memory_order_release);
+    }
+  }
+
+  // The four steps of one pass, all on the running thread.
+
+  // Operations started since the last pass, from any thread, join the
+  // list.
+  void adopt_pending() noexcept {
+    for (detail::pipeline_node* n =
+             pending_.exchange(nullptr, std::memory_order_acquire);
+         n != nullptr;) {
+      detail::pipeline_node* const next = n->next;
+      n->next = head_;
+      head_ = n;
+      ++live_;
+      n = next;
+    }
+  }
+
+  // A context-wide stop reaches every live operation, every pass.
+  void forward_stop() noexcept {
+    if (stop_.load(std::memory_order_acquire)) {
+      for (detail::pipeline_node* n = head_; n != nullptr; n = n->next) {
+        n->request_stop();
+      }
+    }
+  }
+
+  // One round for each live operation. The finished ones leave the list
+  // for `done`, in no particular order; `owed` sums what the others still
+  // have in flight.
+  struct rounds {
+    detail::pipeline_node* done = nullptr;
+    unsigned owed = 0;
+  };
+  [[nodiscard]] rounds run_rounds() noexcept {
+    rounds r;
+    detail::pipeline_node** link = &head_;
+    while (*link != nullptr) {
+      detail::pipeline_node* const n = *link;
+      n->round();
+      if (n->finished()) {
+        *link = n->next;
+        --live_;
+        n->next = r.done;
+        r.done = n;
+      } else {
+        r.owed += n->outstanding();
+        link = &n->next;
+      }
+    }
+    return r;
+  }
+
+  // Reports each finished operation. A report may destroy its operation
+  // and may start another, so the link is read first.
+  static void report_finished(detail::pipeline_node* done) noexcept {
+    while (done != nullptr) {
+      detail::pipeline_node* const n = done;
+      done = n->next;
+      n->next = nullptr;
+      n->report();
     }
   }
 
