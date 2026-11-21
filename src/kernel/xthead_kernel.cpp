@@ -18,15 +18,15 @@
 // lanes. Rotates are the 3-op shift-or; 0.7.1 has no vector rotate.
 // Scalar entry points forward to the always-present scalar kernel.
 
+#include "kernel/endian.hpp"
 #include "kernel/kernel.hpp"
+#include "kernel/schedule.hpp"
 
 #include <riscv_th_vector.h>
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
-#include <bit>
 
 namespace blake3pp::kern::xthead {
 namespace {
@@ -34,21 +34,8 @@ namespace {
 constexpr std::size_t W = 4;       // VLEN=128, u32 m1
 constexpr std::size_t vl = W;
 
-// No byte swap, since RISC-V is little-endian and big-endian RV has no
-// 0.7.1 parts. The main kernel swaps on big-endian. This one refuses to
-// build there.
-static_assert(std::endian::native == std::endian::little,
-              "the XTheadVector kernel loads message words little-endian");
-
-inline std::uint32_t load32(const std::uint8_t* p) noexcept {
-  std::uint32_t v;
-  std::memcpy(&v, p, sizeof v);
-  return v;
-}
-
-inline void store32(std::uint8_t* p, std::uint32_t v) noexcept {
-  std::memcpy(p, &v, sizeof v);
-}
+using endian::load32;
+using endian::store32;
 
 inline vuint32m1_t ld(const std::uint32_t* p) noexcept {
   return __riscv_th_vlwu_v_u32m1(p, vl);
@@ -86,26 +73,6 @@ inline void g(vuint32m1_t& a, vuint32m1_t& b, vuint32m1_t& c, vuint32m1_t& d,
   c = vadd(c, d);
   b = xor_rot<7>(b, c);
 }
-
-// Same accumulated-permutation trick as kernel.cpp: msg_schedule[r][i] is
-// the original message word round r reads at position i.
-constexpr std::uint8_t msg_perm[16] = {2, 6,  3,  10, 7, 0,  4,  13,
-                                       1, 11, 12, 5,  9, 14, 15, 8};
-
-consteval std::array<std::array<std::uint8_t, 16>, 7> make_msg_schedule() {
-  std::array<std::array<std::uint8_t, 16>, 7> s{};
-  for (std::uint8_t i = 0; i < 16; ++i) {
-    s[0][i] = i;
-  }
-  for (std::size_t r = 1; r < 7; ++r) {
-    for (std::size_t i = 0; i < 16; ++i) {
-      s[r][i] = s[r - 1][msg_perm[i]];
-    }
-  }
-  return s;
-}
-
-constexpr auto msg_schedule = make_msg_schedule();
 
 // Hashes exactly W inputs, one per lane. The message lives transposed in a
 // memory staging array (sizeless types cannot form the m[16] register array

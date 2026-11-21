@@ -20,6 +20,7 @@
 #endif
 
 #include "kernel/rotate.hpp"
+#include "kernel/schedule.hpp"
 #include "kernel/uninitialized.hpp"
 #include "kernel/simd_facade.hpp"
 #include "kernel/transpose.hpp"
@@ -94,28 +95,6 @@ BLAKE3PP_FORCE_INLINE std::uint32_t counter_lo(std::uint64_t c) noexcept {
 BLAKE3PP_FORCE_INLINE std::uint32_t counter_hi(std::uint64_t c) noexcept {
   return static_cast<std::uint32_t>(c >> 32);
 }
-
-// Instead of physically permuting the 16 message words between rounds, index
-// them through the accumulated permutation: msg_schedule[r][i] is the
-// original word that round r reads at position i. With vectors this saves 16
-// register-to-register moves per round.
-constexpr std::uint8_t msg_perm[16] = {2, 6,  3,  10, 7, 0,  4,  13,
-                                       1, 11, 12, 5,  9, 14, 15, 8};
-
-consteval std::array<std::array<std::uint8_t, 16>, 7> make_msg_schedule() {
-  std::array<std::array<std::uint8_t, 16>, 7> s{};
-  for (std::uint8_t i = 0; i < 16; ++i) {
-    s[0][i] = i;
-  }
-  for (std::size_t r = 1; r < 7; ++r) {
-    for (std::size_t i = 0; i < 16; ++i) {
-      s[r][i] = s[r - 1][msg_perm[i]];
-    }
-  }
-  return s;
-}
-
-constexpr auto msg_schedule = make_msg_schedule();
 
 // The quarter-round (spec section 2.2), generic over the word type.
 //
