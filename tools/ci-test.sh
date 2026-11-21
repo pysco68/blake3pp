@@ -251,11 +251,17 @@ case "${preset}" in
     # legitimate target for the project's own code only; the sysroot's
     # libraries are the distro's.
     run_ctest default
-    if full_emulator_matrix; then
+    # The feature-off pass runs on the musl preset only, whose binaries
+    # carry their own libc. Ubuntu's glibc requires z15 (VXRS_EXT2, which
+    # includes z14's vector enhancements), so under glibc max,vxeh=off is
+    # a CPU the C library does not support: it starts, and the first libc
+    # routine built with z14 instructions SIGILLs (strtold's wfaxb, which
+    # every floating-point CLI11 option reaches).
+    if [[ "${preset}" == *zigmusl* ]]; then
       run_ctest no-vxe "max,vxeh=off"
     fi
     # (max,vx=off is NOT a runnable config: Ubuntu's s390x userland
-    # baseline is z13-with-vector, and removing vx kills ld.so before
+    # baseline is z15, and removing vx kills ld.so before
     # main, the same class as ppc64le's power9+ userland baseline.)
     ;;
   *mips64el*)
