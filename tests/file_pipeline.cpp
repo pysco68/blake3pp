@@ -361,24 +361,7 @@ std::vector<std::byte> pattern(std::size_t len, std::uint32_t seed) {
   return v;
 }
 
-struct temp_file {
-  fs::path path;
-  explicit temp_file(const std::vector<std::byte>& content) {
-    path = fs::temp_directory_path() /
-           ("blake3pp_pipe_test_" + b3test::process_salt() + "_" +
-            std::to_string(counter++));
-    std::string chars(content.size(), '\0');
-    std::ranges::transform(content, chars.begin(),
-                           [](std::byte b) { return static_cast<char>(b); });
-    std::ofstream out(path, std::ios::binary);
-    out.write(chars.data(), static_cast<std::streamsize>(chars.size()));
-  }
-  ~temp_file() {
-    std::error_code ec;
-    fs::remove(path, ec);
-  }
-  static inline int counter = 0;
-};
+using b3test::temp_file;
 
 // A scripted driver: the file is a span of bytes, and the test decides
 // in what order, in how many pieces and how successfully the reads

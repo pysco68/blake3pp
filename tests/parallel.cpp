@@ -14,6 +14,7 @@
 #include <blake3pp/detail/ex_compat.hpp>
 #include <blake3pp/dispatch.hpp>
 #include <blake3pp/parallel.hpp>
+#include "spec_input.hpp"
 #include "execution/bulk_chunk.hpp"
 #include "kernel/kernel.hpp"  // max_simd_degree, for the static_assert below
 #include <blake3pp/trace.hpp>
@@ -36,13 +37,7 @@ static_assert(blake3pp::detail::min_part_chunks >= blake3pp::kern::max_simd_degr
               "a part shorter than the kernel's batch would leave a window's "
               "lane slots partly unwritten");
 
-std::vector<std::byte> make_input(std::size_t len) {
-  std::vector<std::byte> v(len);
-  for (std::size_t i = 0; i < len; ++i) {
-    v[i] = static_cast<std::byte>(i % 251);
-  }
-  return v;
-}
+using b3test::make_input;
 
 TEST_SUITE("parallel") {
 

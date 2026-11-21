@@ -67,19 +67,7 @@ void fill_from_offset(std::span<std::byte> out, std::uint64_t off) noexcept {
   return blake3pp::hash(std::span<const std::byte>{all});
 }
 
-struct temp_path {
-  fs::path path;
-  temp_path() {
-    path = fs::temp_directory_path() /
-           ("blake3pp_wp_" + b3test::process_salt() + "_" +
-            std::to_string(counter++));
-  }
-  ~temp_path() {
-    std::error_code ec;
-    fs::remove(path, ec);
-  }
-  static inline int counter = 0;
-};
+using b3test::temp_path;
 
 [[nodiscard]] blake3pp::digest hash_of(const fs::path& p) {
   return blake3pp::hash_file(p);

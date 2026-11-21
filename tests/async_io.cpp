@@ -52,31 +52,7 @@ std::vector<std::byte> pattern(std::size_t n, std::uint32_t seed) {
 
 // A file that deletes itself, named per process and per case so a
 // parallel ctest run never collides.
-class temp_file {
- public:
-  explicit temp_file(std::span<const std::byte> content) {
-    // A name of its own, with nothing POSIX-only in it: this suite runs
-    // on every platform the library builds for.
-    static std::atomic<unsigned> counter{0};
-    path_ = fs::temp_directory_path() /
-            ("blake3pp_async_" + b3test::process_salt() + "_" +
-             std::to_string(counter.fetch_add(1)));
-    std::ofstream out(path_, std::ios::binary);
-    out.write(reinterpret_cast<const char*>(content.data()),
-              static_cast<std::streamsize>(content.size()));
-  }
-  ~temp_file() {
-    std::error_code ec;
-    fs::remove(path_, ec);
-  }
-  temp_file(const temp_file&) = delete;
-  temp_file& operator=(const temp_file&) = delete;
-
-  [[nodiscard]] const fs::path& path() const noexcept { return path_; }
-
- private:
-  fs::path path_;
-};
+using b3test::temp_file;
 
 // What a completion was. One operation must produce exactly one of
 // these, which is the whole point of counting them.
@@ -172,7 +148,7 @@ TEST_CASE("a file hashes to the same digest through the async API") {
   auto sched = blake3pp::get_parallel_scheduler();
 
   record rec;
-  auto op = ex::connect(async::async_hash_file(ctx, f.path(), sched),
+  auto op = ex::connect(async::async_hash_file(ctx, f.path, sched),
                         move_only_receiver{&rec});
   // Nothing completes inside start(): the context is what reports.
   ex::start(op);
@@ -204,7 +180,7 @@ TEST_CASE("the senders record into a buffer handed in as a tracer") {
 
   SUBCASE("one file, hashed") {
     record rec;
-    auto op = ex::connect(async::async_hash_file(ctx, f.path(), sched, {},
+    auto op = ex::connect(async::async_hash_file(ctx, f.path, sched, {},
                                                  blake3pp::buffer_tracer{&trace}),
                           move_only_receiver{&rec});
     ex::start(op);
@@ -225,7 +201,7 @@ TEST_CASE("the senders record into a buffer handed in as a tracer") {
   SUBCASE("one file, streamed into a hasher") {
     blake3pp::hasher h;
     record rec;
-    auto op = ex::connect(async::async_update_file(ctx, h, f.path(), sched, {},
+    auto op = ex::connect(async::async_update_file(ctx, h, f.path, sched, {},
                                                    blake3pp::buffer_tracer{&trace}),
                           move_only_receiver{&rec});
     ex::start(op);
@@ -236,8 +212,8 @@ TEST_CASE("the senders record into a buffer handed in as a tracer") {
   }
 
   SUBCASE("three files, one buffer") {
-    const std::array<std::filesystem::path, 3> paths{f.path(), f.path(),
-                                                     f.path()};
+    const std::array<std::filesystem::path, 3> paths{f.path, f.path,
+                                                     f.path};
     std::size_t ended = 0;
     record rec;
     auto op = ex::connect(
@@ -266,7 +242,7 @@ TEST_CASE("the senders record into a buffer handed in as a tracer") {
 
   SUBCASE("the default records nothing") {
     record rec;
-    auto op = ex::connect(async::async_hash_file(ctx, f.path(), sched),
+    auto op = ex::connect(async::async_hash_file(ctx, f.path, sched),
                           move_only_receiver{&rec});
     ex::start(op);
     ctx.run_until_idle();
@@ -304,7 +280,7 @@ TEST_CASE("a trace counts its own transfers, not the context's earlier ones") {
 
   async::io_context ctx(tight());
   auto sched = blake3pp::get_parallel_scheduler();
-  REQUIRE(async::sync_wait(ctx, async::async_hash_file(ctx, fbig.path(), sched))
+  REQUIRE(async::sync_wait(ctx, async::async_hash_file(ctx, fbig.path, sched))
               .has_value());
 
   std::vector<blake3pp::window_record> windows(n);
@@ -313,7 +289,7 @@ TEST_CASE("a trace counts its own transfers, not the context's earlier ones") {
     CAPTURE(round);
     trace.clear();
     REQUIRE(async::sync_wait(
-                ctx, async::async_hash_file(ctx, fsmall.path(), sched, {},
+                ctx, async::async_hash_file(ctx, fsmall.path, sched, {},
                                             blake3pp::buffer_tracer{&trace}))
                 .has_value());
     REQUIRE(trace.windows().size() == n);
@@ -340,15 +316,15 @@ TEST_CASE("sync_wait on a context another thread runs throws and stops nothing")
   auto sched = blake3pp::get_parallel_scheduler();
   std::thread runner([&] { ctx.run(); });
   // Once this completes, the runner holds the context.
-  auto first = ex::sync_wait(async::async_hash_file(ctx, f.path(), sched));
+  auto first = ex::sync_wait(async::async_hash_file(ctx, f.path, sched));
   REQUIRE(first.has_value());
 
   CHECK_THROWS_AS(
-      async::sync_wait(ctx, async::async_hash_file(ctx, f.path(), sched)),
+      async::sync_wait(ctx, async::async_hash_file(ctx, f.path, sched)),
       std::logic_error);
   CHECK_FALSE(ctx.stop_requested());
 
-  auto second = ex::sync_wait(async::async_hash_file(ctx, f.path(), sched));
+  auto second = ex::sync_wait(async::async_hash_file(ctx, f.path, sched));
   REQUIRE(second.has_value());
   CHECK(std::get<0>(*second) == blake3pp::hash(a));
   ctx.request_stop();
@@ -389,7 +365,7 @@ TEST_CASE("sync_wait from a completion on the context's thread throws") {
   async::io_context ctx(tight());
   bool threw = false;
   record rec;
-  const fs::path path = f.path();
+  const fs::path path = f.path;
   auto op = ex::connect(
       async::async_hash_file(ctx, path, blake3pp::get_parallel_scheduler()),
       nested_wait_receiver{&ctx, &path, &threw, &rec});
@@ -421,7 +397,7 @@ TEST_CASE("a traced operation's buffer may go once the operation completes") {
     auto trace = std::make_unique<blake3pp::trace_buffer>(windows, agents);
     h.reset();
     auto r = ex::sync_wait(async::async_update_file(
-        ctx, h, f.path(), sched, {}, blake3pp::buffer_tracer{trace.get()}));
+        ctx, h, f.path, sched, {}, blake3pp::buffer_tracer{trace.get()}));
     REQUIRE(r.has_value());
     CHECK(trace->windows().size() == windows_per_file);
     CHECK(h.finalize() == blake3pp::hash(content));
@@ -441,7 +417,7 @@ TEST_CASE("async_update_file compresses with the hasher's table") {
   b3test::counting_kernels::chunks.store(0);
   blake3pp::hasher h{b3test::counting_kernels::table()};
   auto r = async::sync_wait(
-      ctx, async::async_update_file(ctx, h, f.path(),
+      ctx, async::async_update_file(ctx, h, f.path,
                                     blake3pp::get_parallel_scheduler()));
   REQUIRE(r.has_value());
   CHECK(h.finalize() == blake3pp::hash(content));
@@ -463,7 +439,7 @@ TEST_CASE("async_update_file streams into the caller's hasher") {
   blake3pp::hasher h;
   h.update(head);
   record rec;
-  auto op = ex::connect(async::async_update_file(ctx, h, f.path(), sched),
+  auto op = ex::connect(async::async_update_file(ctx, h, f.path, sched),
                         move_only_receiver{&rec});
   ex::start(op);
   ctx.run_until_idle();
@@ -481,7 +457,7 @@ TEST_CASE("the copyable handle receiver works too") {
 
   record rec;
   ex::inplace_stop_source src;
-  auto op = ex::connect(async::async_hash_file(ctx, f.path(), sched),
+  auto op = ex::connect(async::async_hash_file(ctx, f.path, sched),
                         handle_receiver{&rec, src.get_token()});
   ex::start(op);
   ctx.run_until_idle();
@@ -494,7 +470,7 @@ TEST_CASE("the sender reports the context as its completion scheduler") {
   auto sched = blake3pp::get_parallel_scheduler();
   const temp_file f(pattern(64 * 1024, 15));
 
-  auto sndr = async::async_hash_file(ctx, f.path(), sched);
+  auto sndr = async::async_hash_file(ctx, f.path, sched);
   const auto env = ex::get_env(sndr);
   // Every channel completes on the context, not just the value one: an
   // adaptor that wants to stay on this thread after an error has to be
@@ -517,7 +493,7 @@ TEST_CASE("then and let_value compose over the sender") {
   blake3pp::digest got{};
   record rec;
   auto work = ex::let_value(
-      async::async_hash_file(ctx, f.path(), sched),
+      async::async_hash_file(ctx, f.path, sched),
       [&](blake3pp::digest d) noexcept {
         got = d;
         seen = true;
@@ -544,8 +520,8 @@ TEST_CASE("when_all over two files completes once with both digests") {
   blake3pp::digest gb{};
   record rec;
   auto work = ex::then(
-      ex::when_all(async::async_hash_file(ctx, fa.path(), sched),
-                   async::async_hash_file(ctx, fb.path(), sched)),
+      ex::when_all(async::async_hash_file(ctx, fa.path, sched),
+                   async::async_hash_file(ctx, fb.path, sched)),
       [&](blake3pp::digest da, blake3pp::digest db) noexcept {
         ga = da;
         gb = db;
@@ -577,8 +553,8 @@ TEST_CASE("operations started from another thread join a running context") {
 
   // Both start() calls run here, while the runner drives the context.
   auto first = ex::sync_wait(
-      ex::when_all(async::async_hash_file(ctx, fa.path(), sched),
-                   async::async_hash_file(ctx, fb.path(), sched)));
+      ex::when_all(async::async_hash_file(ctx, fa.path, sched),
+                   async::async_hash_file(ctx, fb.path, sched)));
   REQUIRE(first.has_value());
   const auto [da, db] = *first;
   CHECK(da == blake3pp::hash(a));
@@ -586,7 +562,7 @@ TEST_CASE("operations started from another thread join a running context") {
 
   // And once more with the loop idle and parked in the driver: the
   // start has to wake it.
-  auto second = ex::sync_wait(async::async_hash_file(ctx, fb.path(), sched));
+  auto second = ex::sync_wait(async::async_hash_file(ctx, fb.path, sched));
   REQUIRE(second.has_value());
   CHECK(std::get<0>(*second) == blake3pp::hash(b));
 
@@ -605,13 +581,13 @@ TEST_CASE("sync_wait drives the context until its sender completes") {
   async::io_context ctx(tight());
   auto sched = blake3pp::get_parallel_scheduler();
 
-  auto one = async::sync_wait(ctx, async::async_hash_file(ctx, fa.path(), sched));
+  auto one = async::sync_wait(ctx, async::async_hash_file(ctx, fa.path, sched));
   REQUIRE(one.has_value());
   CHECK(std::get<0>(*one) == blake3pp::hash(a));
 
   auto both = async::sync_wait(
-      ctx, ex::when_all(async::async_hash_file(ctx, fa.path(), sched),
-                        async::async_hash_file(ctx, fb.path(), sched)));
+      ctx, ex::when_all(async::async_hash_file(ctx, fa.path, sched),
+                        async::async_hash_file(ctx, fb.path, sched)));
   REQUIRE(both.has_value());
   const auto [da, db] = *both;
   CHECK(da == blake3pp::hash(a));
@@ -619,12 +595,12 @@ TEST_CASE("sync_wait drives the context until its sender completes") {
 
   // An error_code completion arrives as a system_error.
   CHECK_THROWS_AS(async::sync_wait(ctx, async::async_hash_file(
-                                            ctx, fa.path() / "nope", sched)),
+                                            ctx, fa.path / "nope", sched)),
                   std::system_error);
 
   // And the update form, whose value is nothing.
   blake3pp::hasher h;
-  auto none = async::sync_wait(ctx, async::async_update_file(ctx, h, fb.path(), sched));
+  auto none = async::sync_wait(ctx, async::async_update_file(ctx, h, fb.path, sched));
   REQUIRE(none.has_value());
   CHECK(h.finalize() == blake3pp::hash(b));
 }
@@ -780,9 +756,9 @@ TEST_CASE("async_update_files reports every file and completes once") {
   for (std::size_t i = 0; i < files; ++i) {
     contents.push_back(pattern(64 * 1024 * (i + 1) + 7 * i, 60 + static_cast<std::uint32_t>(i)));
     temps.push_back(std::make_unique<temp_file>(contents.back()));
-    paths.push_back(temps.back()->path());
+    paths.push_back(temps.back()->path);
   }
-  paths.insert(paths.begin() + 2, temps[0]->path() / "missing");  // the third file does not exist
+  paths.insert(paths.begin() + 2, temps[0]->path / "missing");  // the third file does not exist
 
   async::io_context ctx(tight());
   auto sched = blake3pp::get_parallel_scheduler();
@@ -842,7 +818,7 @@ TEST_CASE("a receiver's stop ends async_update_files, in flight and not") {
   for (std::size_t i = 0; i < files; ++i) {
     contents.push_back(pattern(32 * 64 * 1024 + i, 70 + static_cast<std::uint32_t>(i)));
     temps.push_back(std::make_unique<temp_file>(contents.back()));
-    paths.push_back(temps.back()->path());
+    paths.push_back(temps.back()->path);
   }
 
   async::io_context ctx(tight());
@@ -907,7 +883,7 @@ TEST_CASE("several files run on one context at once") {
 
   std::vector<record> recs(files);
   using sender_t = decltype(async::async_hash_file(
-      ctx, temps[0]->path(), sched));
+      ctx, temps[0]->path, sched));
   using op_t = ex::connect_result_t<sender_t, move_only_receiver>;
   // An operation state is immovable, so it is constructed in place
   // through a conversion function, as the pipeline's own cells are.
@@ -923,7 +899,7 @@ TEST_CASE("several files run on one context at once") {
   };
   std::vector<std::optional<op_t>> ops(files);
   for (unsigned i = 0; i < files; ++i) {
-    ops[i].emplace(make_op{&ctx, &temps[i]->path(), sched, &recs[i]});
+    ops[i].emplace(make_op{&ctx, &temps[i]->path, sched, &recs[i]});
     ex::start(*ops[i]);
   }
   ctx.run_until_idle();
@@ -956,7 +932,7 @@ TEST_CASE("an empty file completes with the hasher untouched") {
   auto sched = blake3pp::get_parallel_scheduler();
 
   record rec;
-  auto op = ex::connect(async::async_hash_file(ctx, f.path(), sched),
+  auto op = ex::connect(async::async_hash_file(ctx, f.path, sched),
                         move_only_receiver{&rec});
   ex::start(op);
   ctx.run_until_idle();
@@ -974,7 +950,7 @@ TEST_CASE("a receiver stopped before the start completes set_stopped once") {
   ex::inplace_stop_source src;
   src.request_stop();
   record rec;
-  auto op = ex::connect(async::async_hash_file(ctx, f.path(), sched),
+  auto op = ex::connect(async::async_hash_file(ctx, f.path, sched),
                         handle_receiver{&rec, src.get_token()});
   ex::start(op);
   CHECK(rec.total() == 0);
@@ -994,7 +970,7 @@ TEST_CASE("the context's stop ends every started operation exactly once") {
   auto sched = blake3pp::get_parallel_scheduler();
 
   record rec;
-  auto op = ex::connect(async::async_hash_file(ctx, f.path(), sched),
+  auto op = ex::connect(async::async_hash_file(ctx, f.path, sched),
                         move_only_receiver{&rec});
   ex::start(op);
   std::thread stopper([&] { ctx.request_stop(); });
@@ -1030,7 +1006,7 @@ TEST_CASE("a context is reusable after its operations complete") {
   for (int i = 0; i < 3; ++i) {
     CAPTURE(i);
     record rec;
-    auto op = ex::connect(async::async_hash_file(ctx, f.path(), sched),
+    auto op = ex::connect(async::async_hash_file(ctx, f.path, sched),
                           move_only_receiver{&rec});
     ex::start(op);
     ctx.run_until_idle();
@@ -1056,7 +1032,7 @@ TEST_CASE("the async digest matches the blocking one over many sizes") {
     const auto content = pattern(len, static_cast<std::uint32_t>(len));
     const temp_file f(content);
     record rec;
-    auto op = ex::connect(async::async_hash_file(ctx, f.path(), sched),
+    auto op = ex::connect(async::async_hash_file(ctx, f.path, sched),
                           move_only_receiver{&rec});
     ex::start(op);
     ctx.run_until_idle();
@@ -1080,7 +1056,7 @@ TEST_CASE("a keyed async hash matches the keyed in-memory one") {
   auto sched = blake3pp::get_parallel_scheduler();
   record rec;
   auto op = ex::connect(
-      async::async_hash_file(ctx, f.path(), sched, {.mode = blake3pp::hash_mode::keyed(key)}),
+      async::async_hash_file(ctx, f.path, sched, {.mode = blake3pp::hash_mode::keyed(key)}),
       move_only_receiver{&rec});
   ex::start(op);
   ctx.run_until_idle();

@@ -32,6 +32,7 @@
 // never picks here: instantiating the two with them below keeps the
 // off-platform code compiled AND executed on every platform
 // (on Linux the selector only ever compiles the io_uring backend).
+#include "spec_input.hpp"
 #include "io/polled_io.hpp"
 #include "io/portable/stdio.hpp"
 #if defined(__unix__) || defined(__APPLE__)
@@ -63,34 +64,9 @@ namespace {
 
 namespace fs = std::filesystem;
 
-std::vector<std::byte> make_input(std::size_t len) {
-  std::vector<std::byte> v(len);
-  for (std::size_t i = 0; i < len; ++i) {
-    v[i] = static_cast<std::byte>(i % 251);
-  }
-  return v;
-}
+using b3test::make_input;
 
-struct temp_file {
-  fs::path path;
-  explicit temp_file(const std::vector<std::byte>& content) {
-    path = fs::temp_directory_path() /
-           ("blake3pp_io_test_" + b3test::process_salt() + "_" +
-            std::to_string(counter++));
-    // ostream::write wants char, so the bytes are converted rather than
-    // reinterpreted: one transform and one bulk write.
-    std::string chars(content.size(), '\0');
-    std::ranges::transform(content, chars.begin(),
-                           [](std::byte b) { return static_cast<char>(b); });
-    std::ofstream out(path, std::ios::binary);
-    out.write(chars.data(), static_cast<std::streamsize>(chars.size()));
-  }
-  ~temp_file() {
-    std::error_code ec;
-    fs::remove(path, ec);
-  }
-  static inline int counter = 0;
-};
+using b3test::temp_file;
 
 // Every io_engine enumerator, expanded from the canonical table rather
 // than written out. Nothing public hands this list out -- an engine no
