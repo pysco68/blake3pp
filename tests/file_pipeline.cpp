@@ -1455,15 +1455,25 @@ TEST_CASE("update_file over a scheduler takes the pipeline and agrees") {
   blake3pp::update_file(h, f.path, sched, {.window_bytes = 64 * 1024});
   CHECK(h.finalize() == blake3pp::hash(content));
 
-  // A hasher that is not on a window boundary cannot absorb windows as
-  // subtrees; it takes the sequential path and must still agree.
+  // A hasher that is not on a window boundary takes one short first
+  // window, which brings it back onto the grid, and the rest of the file
+  // fans out on the pool like any other.
+  std::vector<blake3pp::window_record> records(16);
+  blake3pp::trace_buffer trace(records);
   blake3pp::hasher part;
   part.update(std::span(content).first(1000));
-  blake3pp::update_file(part, f.path, sched, {.window_bytes = 64 * 1024});
+  blake3pp::update_file(part, f.path, sched,
+                        {.window_bytes = 64 * 1024, .trace = &trace});
   blake3pp::hasher ref;
   ref.update(std::span(content).first(1000));
   ref.update(content);
   CHECK(part.finalize() == ref.finalize());
+  REQUIRE_FALSE(trace.windows().empty());
+  CHECK((trace.windows().front().flags &
+         blake3pp::window_record::flag_short_first) != 0);
+  CHECK(std::ranges::any_of(trace.windows(), [](const auto& w) {
+    return (w.flags & blake3pp::window_record::flag_parallel) != 0;
+  }));
 }
 
 // Runs the pipeline over the fake driver and returns the scope, so a
@@ -1981,30 +1991,6 @@ TEST_CASE("an 8 MiB window is absorbed like any other") {
   blake3pp::hasher h;
   fake_run(h, content, win, sched, 4, {.order = {1, 0}});
   CHECK(h.finalize() == blake3pp::hash(content));
-}
-
-TEST_CASE("prior content decides which path a file takes") {
-  auto sched = blake3pp::get_parallel_scheduler();
-  constexpr std::size_t win = 64 * 1024;
-  const std::size_t len = 4 * win + 99;
-  const auto content = pattern(len, 73);
-  const temp_file f(content);
-
-  // A hasher already on a window boundary keeps the pipeline; one that
-  // is not falls back to the sequential loop. Both must agree with a
-  // hasher fed the same bytes by hand.
-  for (const std::size_t prior : {win, win + 1}) {
-    CAPTURE(prior);
-    const auto head = pattern(prior, 74);
-    blake3pp::hasher h;
-    h.update(head);
-    blake3pp::update_file(h, f.path, sched, {.window_bytes = win});
-
-    blake3pp::hasher ref;
-    ref.update(head);
-    ref.update(content);
-    CHECK(h.finalize() == ref.finalize());
-  }
 }
 
 TEST_CASE("a read error at one window surfaces once") {
@@ -2813,6 +2799,7 @@ TEST_CASE("prior content sets the window grid and the open mode") {
       9 * 1024,      // a chunk multiple that is not a multiple of 4096
       100,           // not even a chunk
       win - 1,       // one byte short of the grid
+      win + 1,       // one byte past it
   };
   for (const std::size_t prior : priors) {
     CAPTURE(prior);
