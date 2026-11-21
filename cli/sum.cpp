@@ -247,6 +247,20 @@ bool report_check(const std::string& name, const std::string& expected,
   return ok;
 }
 
+// One file's digest line, printed the same way whichever path hashed it:
+// why the file could not be read, on stderr, or its line on stdout.
+// Returns whether it was hashed. A failed write to stdout throws
+// std::system_error, which the caller turns into the end of the run.
+bool report_digest(const std::string& name, const result& r) {
+  if (!r.error.empty()) {
+    println(stderr, "blake3ppsum: {}: {}", name, r.error);
+    return false;
+  }
+  const line_name n = escape_name(name);
+  println(stdout, "{}{}  {}", n.prefix, r.hex, n.text);
+  return true;
+}
+
 // The first out_len bytes of h's output, as hex.
 [[nodiscard]] std::string hex_of(const blake3pp::hasher& h,
                                  std::size_t out_len) {
@@ -286,6 +300,19 @@ class engine {
     pipelined_ = path == "-" ? hash_stdin(h) : hash_path(h, path);
     wall_ = std::chrono::steady_clock::now() - t0;
     return hex_of(h, out_len);
+  }
+
+  // hash_hex() as the batch reports a file: the digest, or why there is
+  // none.
+  [[nodiscard]] result hash_result(const std::string& path,
+                                   std::size_t out_len) {
+    result r;
+    try {
+      r.hex = hash_hex(path, out_len);
+    } catch (const std::exception& e) {
+      r.error = e.what();
+    }
+    return r;
   }
 
   // The last file's wall clock, and whether it took the pipeline. --diag
@@ -386,14 +413,7 @@ class engine {
   bool hash_many(const std::vector<std::string>& files, std::size_t out_len) {
     return run_batch(files, std::vector<std::size_t>(files.size(), out_len),
                      [&](std::size_t i, const result& r) {
-                       if (!r.error.empty()) {
-                         println(stderr, "blake3ppsum: {}: {}", files[i],
-                                 r.error);
-                         return false;
-                       }
-                       const line_name n = escape_name(files[i]);
-                       println(stdout, "{}{}  {}", n.prefix, r.hex, n.text);
-                       return true;
+                       return report_digest(files[i], r);
                      });
   }
 
@@ -634,18 +654,77 @@ void run_check(engine& eng, std::istream& in, std::string_view list_name,
   // A failed read is the file's and the run goes on; a failed write is
   // stdout's, which ends the list and is left to main() to report.
   for (std::size_t i = 0; i < names.size(); ++i) {
-    result r;
-    try {
-      r.hex = eng.hash_hex(names[i], expected[i].size() / 2);
-    } catch (const std::exception& e) {
-      r.error = e.what();
-    }
+    const result r = eng.hash_result(names[i], expected[i].size() / 2);
     try {
       report_check(names[i], expected[i], r, counts);
     } catch (const std::system_error&) {
       return;
     }
   }
+}
+
+// --check over every list: each list's verdicts, then the closing summary.
+// True when anything failed.
+bool run_checks(engine& eng, const std::vector<std::string>& lists) {
+  check_counts counts;
+  for (const auto& f : lists) {
+    // A list whose output could not be written ended early; the next one
+    // would only fail the same way.
+    if (std::ferror(stdout) != 0) {
+      break;
+    }
+    if (f == "-") {
+      run_check(eng, std::cin, "-", counts);
+      continue;
+    }
+    // Binary, as standard input is: the parser drops the carriage return
+    // of a CRLF line itself, on every platform.
+    std::ifstream in(f, std::ios::binary);
+    if (!in) {
+      println(stderr, "blake3ppsum: {}: cannot open", f);
+      counts.bad_lists++;
+      continue;
+    }
+    run_check(eng, in, f, counts);
+  }
+  if (counts.malformed > 0) {
+    println(stderr, "blake3ppsum: WARNING: {} {} improperly formatted",
+            counts.malformed, counts.malformed == 1 ? "line is" : "lines are");
+  }
+  if (counts.unreadable > 0) {
+    println(stderr, "blake3ppsum: WARNING: {} listed {} could not be read",
+            counts.unreadable, counts.unreadable == 1 ? "file" : "files");
+  }
+  if (counts.mismatched > 0) {
+    println(stderr, "blake3ppsum: WARNING: {} computed {} did NOT match",
+            counts.mismatched,
+            counts.mismatched == 1 ? "checksum" : "checksums");
+  }
+  return counts.failed();
+}
+
+// The printing mode: one digest line per file, in input order. True when
+// a file failed or stdout did.
+bool run_digests(engine& eng, const std::vector<std::string>& files,
+                 std::size_t out_len) {
+  if (eng.can_batch(files)) {
+    // Several files over one context: one arena, several in flight,
+    // lines printed as files complete, in input order.
+    return eng.hash_many(files, out_len);
+  }
+  bool failed = false;
+  for (const auto& f : files) {
+    // A failed write is stdout's, not the file's: main() reports it.
+    try {
+      if (!report_digest(f, eng.hash_result(f, out_len))) {
+        failed = true;
+      }
+    } catch (const std::system_error&) {
+      failed = true;
+      break;
+    }
+  }
+  return failed;
 }
 
 int run_main(int argc, char** argv) {
@@ -804,72 +883,11 @@ int run_main(int argc, char** argv) {
     // The run itself. Past this point a failure is the work's, not the
     // invocation's: it exits 1, and the trace is written either way.
     try {
-      if (o.check) {
-        check_counts counts;
-        for (const auto& f : o.files) {
-          // A list whose output could not be written ended early; the
-          // next one would only fail the same way.
-          if (std::ferror(stdout) != 0) {
-            break;
-          }
-          if (f == "-") {
-            run_check(eng, std::cin, "-", counts);
-            continue;
-          }
-          // Binary, as standard input is: the parser drops the carriage
-          // return of a CRLF line itself, on every platform.
-          std::ifstream in(f, std::ios::binary);
-          if (!in) {
-            println(stderr, "blake3ppsum: {}: cannot open", f);
-            counts.bad_lists++;
-            continue;
-          }
-          run_check(eng, in, f, counts);
-        }
-        if (counts.malformed > 0) {
-          println(stderr, "blake3ppsum: WARNING: {} {} improperly formatted",
-                  counts.malformed,
-                  counts.malformed == 1 ? "line is" : "lines are");
-        }
-        if (counts.unreadable > 0) {
-          println(stderr, "blake3ppsum: WARNING: {} listed {} could not be read",
-                  counts.unreadable, counts.unreadable == 1 ? "file" : "files");
-        }
-        if (counts.mismatched > 0) {
-          println(stderr, "blake3ppsum: WARNING: {} computed {} did NOT match",
-                  counts.mismatched,
-                  counts.mismatched == 1 ? "checksum" : "checksums");
-        }
-        if (counts.failed()) {
-          failed = true;
-        }
-      } else {
-        if (eng.can_batch(o.files)) {
-          // Several files over one context: one arena, several in flight,
-          // lines printed as files complete, in input order.
-          if (eng.hash_many(o.files, o.out_len)) {
-            failed = true;
-          }
-        } else {
-          for (const auto& f : o.files) {
-            std::string hex;
-            try {
-              hex = eng.hash_hex(f, o.out_len);
-            } catch (const std::exception& e) {
-              println(stderr, "blake3ppsum: {}: {}", f, e.what());
-              failed = true;
-              continue;
-            }
-            // A failed write is stdout's, not the file's: main() reports it.
-            try {
-              const line_name n = escape_name(f);
-              println(stdout, "{}{}  {}", n.prefix, hex, n.text);
-            } catch (const std::system_error&) {
-              failed = true;
-              break;
-            }
-          }
-        }
+      if (o.check ? run_checks(eng, o.files)
+                  : run_digests(eng, o.files, o.out_len)) {
+        failed = true;
+      }
+      if (!o.check) {
         if (o.diag) {
           const unsigned hw_threads = b3tool::default_threads();
           std::size_t window = 0;
