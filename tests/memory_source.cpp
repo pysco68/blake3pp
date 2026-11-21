@@ -207,9 +207,10 @@ TEST_CASE("two spans share one memory driver") {
 }
 
 // ------------------------------------------------------------------
-// hash_into: every shape of input agrees with the sequential hasher.
+// hash_into, through the public one-shots: every shape of input agrees
+// with the sequential hasher.
 
-TEST_CASE("hash_into agrees with the sequential hasher at every size") {
+TEST_CASE("the parallel one-shots agree with the sequential ones at every window size") {
   auto sched = blake3pp::get_parallel_scheduler();
   const std::size_t win = blake3pp::detail::memory_window_bytes(8u << 20);
   const std::size_t part = blake3pp::chunk_size * blake3pp::detail::min_part_chunks;
@@ -226,16 +227,15 @@ TEST_CASE("hash_into agrees with the sequential hasher at every size") {
   for (const std::size_t n : sizes) {
     CAPTURE(n);
     const std::span<const std::byte> in{bytes.data(), n};
-    CHECK(blake3pp::hash(in, sched) == blake3pp::hash(in));
+    const blake3pp::digest plain = blake3pp::hash(in);
+    CHECK(blake3pp::hash(in, sched) == plain);
     CHECK(blake3pp::keyed_hash(key, in, sched) == blake3pp::keyed_hash(key, in));
     CHECK(blake3pp::derive_key("ctx", in, sched) ==
           blake3pp::derive_key("ctx", in));
     // The stack budget changes the part count and the table size, and
     // must change nothing else.
-    CHECK(blake3pp::hash<blake3pp::stack_budget{64}>(in, sched) ==
-          blake3pp::hash(in));
-    CHECK(blake3pp::hash<blake3pp::stack_budget{1024}>(in, sched) ==
-          blake3pp::hash(in));
+    CHECK(blake3pp::hash<blake3pp::stack_budget{64}>(in, sched) == plain);
+    CHECK(blake3pp::hash<blake3pp::stack_budget{1024}>(in, sched) == plain);
   }
 }
 
