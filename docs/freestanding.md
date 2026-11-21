@@ -23,10 +23,11 @@ Three build-time switches make it fit:
   the primary API, and a freestanding caller brings its own
   scheduler because only it knows what its execution agents should be
   (on Zephyr SMP, for instance, one per core).
-- The multi-core entry points spend stack on two sides, the calling
-  thread and the scheduler's agents, and four switches size it:
-  `stack_budget`, `BLAKE3PP_MAX_SIMD_DEGREE`, `BLAKE3PP_SUBTREE_GROUP`
-  and `BLAKE3PP_SUBTREE_FOLD`. See the next section.
+- The multi-core entry points allocate a run's window machinery once
+  and spend stack on the scheduler's agents, and four switches size
+  them: `stack_budget`, `BLAKE3PP_MAX_SIMD_DEGREE`,
+  `BLAKE3PP_SUBTREE_GROUP` and `BLAKE3PP_SUBTREE_FOLD`. See the next
+  section.
 
 Everything else adapts by the existing probes: 32-bit targets are
 supported, and the SIMD/execution polyfills select exactly as on
@@ -34,14 +35,22 @@ hosted platforms.
 
 #### Stack requirements
 
-Nothing in the compute paths allocates, so every byte a hash costs is
-stack, on two threads at once: the one that calls `hash()` and each agent
-the scheduler runs the parts on. They are provisioned separately.
+A multi-core hash allocates once, when the run is planned, and spends
+stack on each agent the scheduler runs the parts on. The two are
+provisioned separately; the sequential `hasher` allocates nothing.
 
-**The calling thread** holds the part table, one 32-byte chaining value
-per part, which is exactly what the `stack_budget` template argument
-bounds: `budget.bytes`, 32 KiB by default. Nothing else about the input
-adds to it.
+**The allocation** is the run's window machinery
+([api](api.md#allocation)): the window objects with their part tables,
+the reducer's nodes and the operation cells, allocated when the run is
+planned. Each window object also keeps a lane table for the grouped
+reduction, one 32-byte chaining value per part and kernel lane, grown
+when that object first holds a full window and kept: 512 KiB at most per
+window object for the default budget on a 16-lane kernel, 32 KiB on a
+scalar build, and a run with several window objects in flight holds one
+each. The part table, one 32-byte chaining value per part, is what the
+`stack_budget` template argument bounds: `budget.bytes`, 32 KiB by
+default, per window object. Both live with the window, on the heap, not
+on the calling thread's stack.
 
 **Each agent** reduces one part to its chaining values, and that is where
 the rest lives. The reduction stages a group of chunk batches, then
@@ -103,14 +112,15 @@ The kernel's `hash_many` frame and the scheduler's own frames come on top
 of all three.
 
 Two consequences follow when sizing a thread. `stack_budget` bounds the
-caller's part table, and a part's size changes an agent's frame only
+part table, and a part's size changes an agent's frame only
 through the nesting above, never through the depth of the tree. And the
 cheapest agent on a small device is the fold, which is what it exists for.
 
 A worked case, a Zephyr port: a scalar-only build
 (`BLAKE3PP_MAX_SIMD_DEGREE=1`) hashing 1 MiB with `stack_budget{1024}`, so
-parts of 32 chunks. The caller needs 1 KiB for the table. The message fits
-one window, so each agent runs the whole-subtree form: 2736 bytes, or 720
+parts of 32 chunks. The run allocates its window machinery with a 1 KiB
+part table. The message fits one window, so each agent runs the
+whole-subtree form: 2736 bytes, or 720
 with `BLAKE3PP_SUBTREE_FOLD=12`. A longer message's full windows cost an
 agent both forms, 1024 + 2736 bytes, or 352 + 720 with the fold.
 
