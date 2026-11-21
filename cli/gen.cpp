@@ -274,14 +274,15 @@ int run_main(int argc, char** argv) {
   const std::size_t parallel_buffer =
       threads > max_buffer / segment ? max_buffer : threads * segment;
 
-  // Seed ingestion: the hasher carries the mode, and a seed file streams
-  // into it on the same pool that will generate the output.
+  // Seed ingestion: the hasher carries the mode, and a seed file large
+  // enough to fan out streams into it on the same pool that will generate
+  // the output; a smaller one leaves the pool unstarted.
   blake3pp::hasher h = context.empty()
                            ? blake3pp::hasher{}
                            : blake3pp::hasher::derive_key(context);
   if (!seed_file.empty()) {
     std::error_code ec;
-    if (pool.parallel()) {
+    if (pool.parallel() && b3tool::worth_a_pool(seed_file)) {
       blake3pp::update_file(h, seed_file, pool.scheduler(), ec);
     } else {
       blake3pp::update_file(h, seed_file, ec);

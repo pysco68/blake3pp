@@ -5,12 +5,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <format>
 #include <iterator>
 #include <limits>
 #include <map>
 #include <new>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -194,6 +196,18 @@ inline const CLI::CheckedTransformer& arch_transformer() {
     names += blake3pp::to_string(e, d);
   }
   return "no " + (names.empty() ? std::string("async") : names) + " queue";
+}
+
+// Whether the file at `path` is worth starting a compute pool for:
+// asking a compute_pool for its scheduler starts its threads, and below
+// min_pipeline_bytes the library hashes sequentially anyway. A size the
+// filesystem will not give (a block device) counts as large, since the
+// pipeline is the better guess for it; a size it reports as zero (a procfs
+// entry) counts as small.
+[[nodiscard]] inline bool worth_a_pool(const std::filesystem::path& path) {
+  std::error_code ec;
+  const std::uintmax_t size = std::filesystem::file_size(path, ec);
+  return ec || size >= blake3pp::detail::min_pipeline_bytes;
 }
 #endif  // BLAKE3PP_WITH_IO
 
