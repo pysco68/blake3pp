@@ -158,6 +158,34 @@ inline constexpr unsigned max_io_lanes = 4;
 // everything never creates a thread, and setup that throws before the
 // first transfer leaves none behind. Every member is for the polling
 // thread; a lane runs run() and nothing else.
+//
+// A transfer is in one of three places, and these are the moves between
+// them, each under m_ unless said otherwise:
+//
+//   queued      push() puts it on queue_. A lane's run() or the polling
+//               thread's run_one_here() takes it; remove_queued_if() and
+//               clear() drop it, unperformed, and it gets no callback.
+//   performing  held by the lane that took it, or by run_one_here(), with
+//               no lock: the lane touches only the operation and the file
+//               it names, and writes the result into the operation. A
+//               cancel() seen at the take makes the result
+//               operation_canceled without reaching the device; one seen
+//               later arrives too late and the transfer completes.
+//               quiesce() waits for busy_ to reach zero, which is this
+//               place emptying.
+//   done        a lane links it onto done_ under m_ and, with the lock
+//               released, calls owner_.wake(); a transfer run_one_here()
+//               served is returned to its caller instead. take_done()
+//               detaches the list under m_; report_finished() then hands
+//               each transfer to the caller's callback inside poll(), with
+//               no lock held. remove_done_if() and clear() drop it, result
+//               and all.
+//
+// The lanes belong to the pump: start() creates them under m_ on the
+// first push() and the destructor stops and joins them. A lane may be
+// writing into a transfer's buffer until that join, so the caller keeps
+// every operation and buffer alive until the pump, or the file's drain,
+// has returned.
 template <class Op, class Owner>
 class deferred_pump {
  public:
