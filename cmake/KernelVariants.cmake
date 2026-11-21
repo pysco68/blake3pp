@@ -15,11 +15,10 @@ include_guard(GLOBAL)
 include(CheckCXXSourceCompiles)
 
 # Probe candidate flag sets against a source snippet; the first set that
-# compiles wins (empty result: none did). Grown out of four hand-rolled
-# copies of the same loop: every cross family needs it, because the
-# same feature spells differently per driver (gcc -march vs zig/clang
-# -mcpu; power9 vs pwr9...). Each CANDIDATE is one flag set; multi-flag
-# sets are |-joined ("-march=z14|-mzvector") because CMake's argument
+# compiles wins (empty result: none did). Every cross family needs it,
+# because the same feature spells differently per driver (gcc -march vs
+# zig/clang -mcpu; power9 vs pwr9...). Each CANDIDATE is one flag set;
+# multi-flag sets are |-joined ("-march=z14|-mzvector") because CMake's argument
 # parsing flattens ;-lists. The winner is returned with | intact, and
 # callers convert (string REPLACE "|" ";") before ARCH_FLAGS. @VLEN@ in
 # a candidate is substituted with PROBE_VLEN for the probe compile only
