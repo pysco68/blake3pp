@@ -2129,9 +2129,9 @@ TEST_CASE("the degradation ladder keeps its backend strings") {
         f.path, {.window_bytes = 64 * 1024,
                  .queue_depth = 2,
                  .direct_io = r.direct,
-                 .async = r.async,
-                 .offload_submit = r.offload,
-                 .ioring = r.ioring});
+                 .engine = {.async = r.async,
+                            .offload_submit = r.offload,
+                            .ioring = r.ioring}});
     CHECK(reader.backend() == r.name);
     // And the data is the same however it degraded.
     std::vector<std::byte> out;

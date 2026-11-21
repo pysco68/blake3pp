@@ -166,10 +166,7 @@ class polled_reader {
       : window_(rounded_window_bytes(opts.window_bytes)),
         qd_(clamp_queue_depth(opts.queue_depth)),
         slots_(qd_),
-        ctx_(reader_context_options{.async = opts.async,
-                                    .offload_submit = opts.offload_submit,
-                                    .ioring = opts.ioring},
-             qd_),
+        ctx_(opts.engine, qd_),
         file_(ctx_, std::forward<FileArgs>(file_args)...) {
     num_windows_ = ceil_div(file_.size(), window_);
     const std::uint64_t initial = std::min<std::uint64_t>(qd_, num_windows_);
@@ -261,10 +258,7 @@ class polled_writer {
         qd_(clamp_queue_depth(opts.queue_depth)),
         slots_(qd_),
         pool_(make_aligned_buffer(std::size_t{qd_} * buffer_)),
-        ctx_(reader_context_options{.async = opts.async,
-                                    .offload_submit = opts.offload_submit,
-                                    .ioring = opts.ioring},
-             qd_),
+        ctx_(opts.engine, qd_),
         file_(ctx_, path,
               file_open_options{.write = true,
                                 .direct_io = opts.direct_io,

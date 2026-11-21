@@ -168,10 +168,7 @@ class basic_io_context {
                                               /*file_bytes=*/0)),
         // Every window holds at most one read, so the pool's size is
         // also the most the driver can ever have outstanding.
-        drv_({.async = true,
-              .offload_submit = opts.offload_submit,
-              .ioring = opts.ioring},
-             pool_windows(opts, plan_)),
+        drv_(blake3pp::detail::engine_of(opts), pool_windows(opts, plan_)),
         host_(drv_, pool_windows(opts, plan_), plan_.window_bytes) {}
 
   basic_io_context(const basic_io_context&) = delete;

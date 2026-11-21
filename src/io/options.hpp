@@ -74,17 +74,10 @@ struct file_open_options {
   bool waive_zero_fill = false;
 };
 
-// What a context needs to know at construction; polled_reader and
-// polled_writer fill it from their options. A type of its own because the
-// window size and queue depth are theirs, and a context outlives any one
-// file's options once several files share it.
-struct reader_context_options {
-  bool async = true;           // try the OS's async engine at all
-  bool offload_submit = true;  // io_uring: issue on io-wq (IOSQE_ASYNC)
-  // Windows: prefer the I/O ring over the completion port where the
-  // machine has one (Windows 11, IORING_VERSION_3). Off selects the
-  // port, which is the fallback anyway; the file's name() says which ran.
-  bool ioring = true;
-};
+// What a context needs to know at construction: the engine to try. The
+// window size and queue depth are polled_reader's and polled_writer's,
+// and a context outlives any one file's options once several files share
+// it.
+using reader_context_options = io_engine_options;
 
 }  // namespace blake3pp::detail::io_impl

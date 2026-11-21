@@ -113,10 +113,7 @@ write_report write_file(const std::filesystem::path& path, std::uint64_t size,
   const unsigned threads = std::thread::hardware_concurrency();
   const unsigned depth = detail::resolve_write_queue_depth(
       opts.queue_depth, opts.window_bytes, threads);
-  detail::io_driver drv({.async = opts.async,
-                         .offload_submit = opts.offload_submit,
-                         .ioring = opts.ioring},
-                        depth);
+  detail::io_driver drv(detail::engine_of(opts), depth);
   detail::io_driver::file file(
       drv, path,
       detail::io_driver::open_options{.write = true,
@@ -192,10 +189,7 @@ void update_file(hasher& h, const std::filesystem::path& path,
   // while the engine's queue is sized for the reads that can actually be
   // outstanding, which is the depth.
   const detail::pipeline_plan plan = detail::plan_file(path, opts, h.count());
-  detail::io_driver drv({.async = opts.async,
-                         .offload_submit = opts.offload_submit,
-                         .ioring = opts.ioring},
-                        plan.reads_in_flight);
+  detail::io_driver drv(detail::engine_of(opts), plan.reads_in_flight);
   detail::io_driver::file file(drv, path, plan.direct_io);
   detail::run_window_pipeline<Budget>(
       h, drv, file, std::forward<Scheduler>(sched), plan,

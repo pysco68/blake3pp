@@ -311,6 +311,15 @@ int run_main(int argc, char** argv) {
     }
   };
 
+  // The write options both file sinks start from; each sets its own
+  // window, depth and trace.
+  const blake3pp::file_write_options base_wopts{
+      .direct_io = !no_direct,
+      .async = !no_async,
+      .offload_submit = !inline_submit,
+      .ioring = !no_ioring,
+      .waive_zero_fill = waive_zero_fill};
+
   if (output != "-" && pool.parallel() && remaining.total()) {
     // File sink, pipelined: windows are filled on the pool and written
     // by the driver, overlapping generation with the device instead of
@@ -322,12 +331,7 @@ int run_main(int argc, char** argv) {
     // sequential. The parallelism is the windows in flight, and a fan-out
     // nested inside a pool agent would deadlock a one-thread pool.
     try {
-      blake3pp::file_write_options wopts;
-      wopts.direct_io = !no_direct;
-      wopts.async = !no_async;
-      wopts.offload_submit = !inline_submit;
-      wopts.ioring = !no_ioring;
-      wopts.waive_zero_fill = waive_zero_fill;
+      blake3pp::file_write_options wopts = base_wopts;
       // One window per thread, each one segment, so every thread has a
       // window to generate into. The depth is this pool's size: the
       // library's automatic depth counts the machine's threads.
@@ -418,12 +422,7 @@ int run_main(int argc, char** argv) {
     // the only one for a length the generator decides (--length omitted),
     // which the pipelined form cannot preallocate.
     try {
-      blake3pp::file_write_options wopts;
-      wopts.direct_io = !no_direct;
-      wopts.async = !no_async;
-      wopts.offload_submit = !inline_submit;
-      wopts.ioring = !no_ioring;
-      wopts.waive_zero_fill = waive_zero_fill;
+      blake3pp::file_write_options wopts = base_wopts;
       if (window_bytes > 0) {
         wopts.window_bytes = window_bytes;
       } else if (pool.parallel()) {

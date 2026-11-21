@@ -734,9 +734,7 @@ int run_file(const std::string& path, const bench_settings& s) {
         {.window_bytes = opts.window_bytes,
          .queue_depth = opts.queue_depth,
          .direct_io = opts.direct_io,
-         .async = opts.async,
-         .offload_submit = opts.offload_submit,
-         .ioring = opts.ioring});
+         .engine = blake3pp::detail::engine_of(opts)});
     bytes = probe.file_size();
     println(stdout, "file: {} ({:.1f} MiB), backend: {}, window {} MiB, qd {}",
             path, static_cast<double>(bytes) / (1024.0 * 1024.0),
@@ -795,9 +793,7 @@ int run_file(const std::string& path, const bench_settings& s) {
         {.window_bytes = opts.window_bytes,
          .queue_depth = opts.queue_depth,
          .direct_io = opts.direct_io,
-         .async = opts.async,
-         .offload_submit = opts.offload_submit,
-         .ioring = opts.ioring});
+         .engine = blake3pp::detail::engine_of(opts)});
     auto w = r.next();
     while (w.has_value()) {
       r.release(w.value());

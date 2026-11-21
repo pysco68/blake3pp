@@ -80,11 +80,7 @@ struct io_driver::impl {
 #endif
 
   impl(const io_driver_options& opts, unsigned max_inflight)
-      : ctx(io_impl::reader_context_options{
-                .async = opts.async,
-                .offload_submit = opts.offload_submit,
-                .ioring = opts.ioring},
-            max_inflight) {
+      : ctx(opts, max_inflight) {
     owed_sentinel.owed_next = owed_sentinel.owed_prev = &owed_sentinel;
   }
 

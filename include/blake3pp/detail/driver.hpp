@@ -36,6 +36,33 @@ namespace blake3pp::detail {
 // against this one.
 inline constexpr std::size_t direct_alignment = 4096;
 
+// Which I/O engine a driver or a context may try, the part of every
+// options struct, public or internal, that is not geometry. Per-file
+// settings (direct I/O, preallocation) belong to the file.
+struct io_engine_options {
+  bool async = true;           // the OS's async engine at all
+  bool offload_submit = true;  // io_uring: issue on io-wq (IOSQE_ASYNC)
+  // Windows: prefer the I/O ring (Windows 11) over the completion port
+  // where the machine has one; off selects the port. The engaged rung is
+  // in the file's name.
+  bool ioring = true;
+};
+
+// The engine options of a public options struct. One that has no async
+// field (an io_context, which is asynchronous by definition) asks for the
+// async engine.
+template <class Opts>
+[[nodiscard]] constexpr io_engine_options engine_of(const Opts& o) noexcept {
+  if constexpr (requires { o.async; }) {
+    return {.async = o.async,
+            .offload_submit = o.offload_submit,
+            .ioring = o.ioring};
+  } else {
+    return {.async = true, .offload_submit = o.offload_submit,
+            .ioring = o.ioring};
+  }
+}
+
 // The largest file size and position the library hands the OS: the
 // platforms' offset types (off_t, LONGLONG) are signed 64-bit.
 inline constexpr std::uint64_t max_file_bytes =

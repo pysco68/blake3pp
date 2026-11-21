@@ -39,9 +39,7 @@ void update_file(hasher& h, const std::filesystem::path& path,
   detail::file_reader reader(path, {.window_bytes = opts.window_bytes,
                                     .queue_depth = opts.queue_depth,
                                     .direct_io = direct_io,
-                                    .async = opts.async,
-                                    .offload_submit = opts.offload_submit,
-                                    .ioring = opts.ioring});
+                                    .engine = detail::engine_of(opts)});
   trace_buffer* const trace = opts.trace;
   if (trace != nullptr) {
     set_read_backend(trace->driver(), reader.backend());
@@ -94,10 +92,7 @@ file_io_probe probe_file_io(const std::filesystem::path& path,
   // and the open it makes from that plan; the sequential form opens the
   // same way and differs only in the geometry it reads with.
   const detail::pipeline_plan plan = detail::plan_file(path, opts, 0);
-  detail::io_driver drv({.async = opts.async,
-                         .offload_submit = opts.offload_submit,
-                         .ioring = opts.ioring},
-                        plan.reads_in_flight);
+  detail::io_driver drv(detail::engine_of(opts), plan.reads_in_flight);
   detail::io_driver::file file(drv, path, plan.direct_io);
   return {.file_bytes = file.size(),
           .window_bytes = plan.window_bytes,

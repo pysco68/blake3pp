@@ -1142,7 +1142,8 @@ TEST_CASE("is_async marks the engines that hand the transfer to the OS") {
   const auto content = make_input(256 * 1024);
   const temp_file f(content);
   blake3pp::detail::file_reader r(f.path,
-                                  {.direct_io = false, .async = false});
+                                  {.direct_io = false,
+                                   .engine = {.async = false}});
   const auto e = blake3pp::io_engine_from_string(engine_token(r.backend()));
   CAPTURE(r.backend());
   REQUIRE(e.has_value());
@@ -1327,7 +1328,7 @@ TEST_CASE("an engaged backend is the engine this kernel grants, or says why not"
   {
     const temp_file f(content);
     blake3pp::detail::file_reader r(
-        f.path, {.direct_io = false, .async = true});
+        f.path, {.direct_io = false, .engine = {.async = true}});
     const std::string_view name = r.backend();
     CAPTURE(name);
     CHECK(engaged_or_explained(name, engine));
@@ -1338,7 +1339,7 @@ TEST_CASE("an engaged backend is the engine this kernel grants, or says why not"
         f.path, {.buffer_bytes = 64 * 1024,
                  .queue_depth = 2,
                  .direct_io = false,
-                 .async = true});
+                 .engine = {.async = true}});
     const std::string_view name = w.backend();
     CAPTURE(name);
     CHECK(engaged_or_explained(name, engine_write));
@@ -1393,7 +1394,7 @@ TEST_CASE("reader fallback backends deliver identical data") {
     CAPTURE(direct);
     blake3pp::detail::file_reader r(
         f.path, {.window_bytes = 64 * 1024, .queue_depth = 2,
-                 .direct_io = direct, .async = false});
+                 .direct_io = direct, .engine = {.async = false}});
     MESSAGE("sync backend: " << r.backend());
     blake3pp::hasher h;
     while (auto w = r.next()) {
@@ -1408,8 +1409,8 @@ TEST_CASE("reader fallback backends deliver identical data") {
     CAPTURE(offload);
     blake3pp::detail::file_reader r(
         f.path, {.window_bytes = 64 * 1024, .queue_depth = 2,
-                 .direct_io = false, .async = true,
-                 .offload_submit = offload});
+                 .direct_io = false,
+                 .engine = {.async = true, .offload_submit = offload}});
     MESSAGE("async backend: " << r.backend());
     blake3pp::hasher h;
     while (auto w = r.next()) {
@@ -1562,8 +1563,8 @@ TEST_CASE("writer submit modes deliver identical data") {
     {
       blake3pp::detail::file_writer w(
           f.path, {.buffer_bytes = 64 * 1024, .queue_depth = 2,
-                   .direct_io = false, .async = true,
-                   .offload_submit = offload});
+                   .direct_io = false,
+                   .engine = {.async = true, .offload_submit = offload}});
       MESSAGE("writer backend: " << w.backend());
       std::size_t done = 0;
       while (done < content.size()) {

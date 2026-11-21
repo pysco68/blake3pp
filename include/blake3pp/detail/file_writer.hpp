@@ -36,12 +36,13 @@
 // hands out may be filled by many.
 
 #include <cstddef>
-#include <string_view>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <span>
+#include <string_view>
 
+#include <blake3pp/detail/driver.hpp>
 #include <blake3pp/detail/io_geometry.hpp>
 
 namespace blake3pp::detail {
@@ -52,15 +53,7 @@ struct file_writer_options {
   std::size_t buffer_bytes = default_write_window_bytes;
   unsigned queue_depth = default_write_queue_depth;  // clamped to [2, max]
   bool direct_io = true;     // try O_DIRECT; silently degrade if refused
-  bool async = true;         // try io_uring; silently degrade if refused
-  // Issue each write on the kernel's worker threads (io_uring: IOSQE_ASYNC)
-  // rather than inline in the submit call, the reader's offload_submit for
-  // the producer side; see src/io/linux/io_uring.hpp.
-  bool offload_submit = true;
-  // Windows: prefer the I/O ring (Windows 11) over the completion port
-  // where the machine has one; off selects the port. The engaged rung is
-  // in backend().
-  bool ioring = true;
+  io_engine_options engine{};  // the engine to try; the rung is backend()
   // Preallocate this many bytes at construction when the total is known.
   // This matters enormously for async direct I/O: writes that EXTEND the
   // file serialize on the inode lock (each waits out journal + allocation),

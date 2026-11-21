@@ -29,14 +29,7 @@ namespace blake3pp::detail {
 
 // What the driver is allowed to try. Per file settings (direct I/O) are
 // the file's, not the driver's: one driver serves several files.
-struct io_driver_options {
-  bool async = true;           // use the OS's async engine at all
-  bool offload_submit = true;  // io_uring: issue on io-wq (IOSQE_ASYNC)
-  // Windows: prefer the I/O ring (Windows 11) over the completion port
-  // where the machine has one; off selects the port. The engaged rung is
-  // in file::name().
-  bool ioring = true;
-};
+using io_driver_options = io_engine_options;
 
 
 class io_driver {

@@ -28,6 +28,7 @@
 #include <span>
 #include <string_view>
 
+#include <blake3pp/detail/driver.hpp>
 #include <blake3pp/detail/io_geometry.hpp>
 
 namespace blake3pp::detail {
@@ -38,17 +39,12 @@ struct file_reader_options {
   std::size_t window_bytes = default_window_bytes;
   unsigned queue_depth = default_queue_depth;  // clamped by clamp_queue_depth
   bool direct_io = true;     // try O_DIRECT; silently degrade if refused
-  bool async = true;         // try io_uring; silently degrade if refused
-  // Issue each read on the kernel's worker threads (io_uring: IOSQE_ASYNC)
-  // rather than inline in the submit call. Issuing a large direct read is
-  // real CPU work (pinning pages, building and queueing the bios) that
-  // otherwise lands on the thread that also waits for the hash; see
-  // src/io/linux/io_uring.hpp. Ignored by backends without the notion.
-  bool offload_submit = true;
-  // Windows: prefer the I/O ring (Windows 11) over the completion port
-  // where the machine has one; off selects the port. The engaged rung is
+  // The engine to try. offload_submit matters most for reads: issuing a
+  // large direct read is real CPU work (pinning pages, building and
+  // queueing the bios) that would otherwise land on the thread that also
+  // waits for the hash; see src/io/linux/io_uring.hpp. The engaged rung is
   // in backend().
-  bool ioring = true;
+  io_engine_options engine{};
 };
 
 class file_reader {

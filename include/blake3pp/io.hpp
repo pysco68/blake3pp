@@ -588,9 +588,7 @@ write_report write_sequential(const std::filesystem::path& path,
                                          ? opts.queue_depth
                                          : sequential_write_queue_depth,
                       .direct_io = opts.direct_io,
-                      .async = opts.async,
-                      .offload_submit = opts.offload_submit,
-                      .ioring = opts.ioring,
+                      .engine = detail::engine_of(opts),
                       .preallocate_bytes = preallocate,
                       .waive_zero_fill = opts.waive_zero_fill});
   std::uint64_t done = 0;
