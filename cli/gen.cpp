@@ -107,22 +107,19 @@ class budget {
 };
 
 // --diag: which side of the write pipeline was the constraint, from
-// the counters the run kept.
+// the counters the run kept. The reading is diagnose_write()'s
+// (<blake3pp/trace.hpp>; docs/tools.md, "Diagnosing a run"); this
+// prints it.
 //
-// The directions are not symmetrical. Reading, the pool consumes
-// windows the device produces and the arena between them is a third
-// number. Writing, the pool PRODUCES windows the device drains, and one
-// window is one fill task, so the windows in flight are the generator's
-// parallelism and the device's queue at once -- one number, and no
-// arena reading separate from it. So the two candidates share the same
-// windows and the reading is which of them held them longer.
+// Writing, one window is one fill task, so the windows in flight are
+// the generator's parallelism and the device's queue at once: the two
+// candidates share that denominator, the reading is which of them held
+// the windows longer, and there is no arena line because the arena and
+// the depth are one number here.
 //
-// starved is not printed on either side. Reading, it counts "no free
-// window", which a run whose pool is the constraint spends most of its
-// wall clock in, so it is not the pool-starvation measure it reads like.
-// Writing, it is only counted where the depth is at least the
-// generator's parallelism, which is the configuration a
-// generator-limited run is NOT in.
+// starved is not printed: it is only counted where the depth is at
+// least the generator's parallelism, which is the configuration a
+// generator-limited run is not in.
 void report_write_diagnosis(const blake3pp::diagnosis& r, unsigned threads) {
   if (const auto why = undiagnosable(r, "blake3ppgen", "writes",
                                      "nothing was written through the pipeline, so there is "
