@@ -162,9 +162,11 @@ using fractional_ns = std::chrono::duration<double, std::nano>;
 
 // The per-row summary of one traced rep: where the wall time went, how
 // busy the pool was, and with agent records what each CPU delivered.
+// rep_gib_s is the traced rep's own rate: the trace and the counters
+// describe the rep they were read around.
 void print_trace_summary(const blake3pp::trace_buffer& trace,
                          unsigned threads, double iowq_cpu_s,
-                         double achieved_gib_s = 0.0,
+                         double rep_gib_s = 0.0,
                          const kernel_deltas* kernel = nullptr) {
   const auto windows = trace.windows();
   if (windows.empty()) {
@@ -376,15 +378,15 @@ void print_trace_summary(const blake3pp::trace_buffer& trace,
             rates.front(), rates[rates.size() / 2], rates.back(),
             worst_spread);
     // What the cpus managed while compressing, added up, against what
-    // the run actually delivered: the gap is everything that is not
+    // the same rep delivered: the gap is everything that is not
     // compression -- reading, waiting, and the parts of the file no cpu
     // was working on at that moment.
     const double sum = std::accumulate(rates.begin(), rates.end(), 0.0);
-    if (achieved_gib_s > 0.0 && sum > 0.0) {
+    if (rep_gib_s > 0.0 && sum > 0.0) {
       println(stdout,
-              "      sum of per-cpu rates {:.2f} GiB/s; the run delivered "
+              "      sum of per-cpu rates {:.2f} GiB/s; that rep delivered "
               "{:.2f} GiB/s, {:.1f}% of it",
-              sum, achieved_gib_s, 100.0 * achieved_gib_s / sum);
+              sum, rep_gib_s, 100.0 * rep_gib_s / sum);
     }
   }
 }
@@ -577,6 +579,7 @@ int run_null_source(double gib, const bench_settings& s) {
   auto sched = engine.scheduler();
   b3tool::cooldown cooldown(s.cooldown_s, /*skip_first=*/true);
   double best = 1e30;
+  double last = 0.0;  // the rep the trace and the counters describe
   blake3pp::digest got{};
   kernel_deltas kernel;
   for (int r = 0; r < s.reps; ++r) {
@@ -598,7 +601,8 @@ int run_null_source(double gib, const bench_settings& s) {
     got = h.finalize();
     const auto t1 = std::chrono::steady_clock::now();
     kernel = kernel_delta(kernel_before, read_kernel_counters());
-    best = std::min(best, std::chrono::duration<double>(t1 - t0).count());
+    last = std::chrono::duration<double>(t1 - t0).count();
+    best = std::min(best, last);
   }
   println(stdout, "{:<10} {}   ({}...)  [{}]", "null",
           b3tool::rate(total, best),
@@ -607,7 +611,7 @@ int run_null_source(double gib, const bench_settings& s) {
                       : "DIGEST MISMATCH");
   if (trace) {
     print_trace_summary(*trace, threads, 0.0,
-                        b3tool::gib_per_s(total, best), &kernel);
+                        b3tool::gib_per_s(total, last), &kernel);
     const std::string file = trace_file_name(s.trace_path, "null", false);
     if (b3tool::write_chrome_trace(file, *trace, "blake3pp_bench_file null",
                            threads)) {
@@ -795,7 +799,8 @@ int run_file(const std::string& path, const bench_settings& s) {
 
   // Each row: best of reps. When tracing, every rep starts from an empty
   // buffer and the io-wq workers are read before and after it, so what is
-  // summarized and exported is the last rep alone.
+  // summarized and exported is the last rep alone, with that rep's own
+  // rate beside it.
   // Every row hashes the same file, so their digests are one answer: the
   // first row's is what the rest are held to, and a disagreement makes the
   // run fail rather than print two hexes and a rate. Without it a wrong
@@ -803,15 +808,24 @@ int run_file(const std::string& path, const bench_settings& s) {
   blake3pp::digest expect{};
   bool have_expect = false;
   bool digests_agree = true;
-  const auto run = [&](const char* label, auto&& fn) {
-    cooldown();
+  // One row's measurement: the fastest rep, which the row reports, and
+  // the last rep, which the trace, the io-wq time and the counters were
+  // read around. The trace itself stays in the shared buffer, which the
+  // next measure() clears, so a row's report() comes before the next
+  // row's measure().
+  struct row_result {
+    b3bench::rep_times t;
     blake3pp::digest d{};
-    std::map<std::string, std::uint64_t> iowq_before;
     double iowq_cpu_s = 0.0;
-    kernel_counters kernel_before;
     kernel_deltas kernel;
-    const double best = best_cold_seconds(
-        s.reps, cold, [&] { d = fn(); },
+  };
+  const auto measure = [&](auto&& fn) {
+    cooldown();
+    row_result r;
+    std::map<std::string, std::uint64_t> iowq_before;
+    kernel_counters kernel_before;
+    r.t = b3bench::cold_rep_times(
+        s.reps, cold, [&] { r.d = fn(); },
         [&] {
           if (trace) {
             trace->clear();
@@ -821,10 +835,15 @@ int run_file(const std::string& path, const bench_settings& s) {
         },
         [&] {
           if (trace) {
-            iowq_cpu_s = iowq_cpu_seconds(iowq_before, iowq_cpu_ticks());
-            kernel = kernel_delta(kernel_before, read_kernel_counters());
+            r.iowq_cpu_s = iowq_cpu_seconds(iowq_before, iowq_cpu_ticks());
+            r.kernel = kernel_delta(kernel_before, read_kernel_counters());
           }
         });
+    return r;
+  };
+  const auto report = [&](const char* label, const row_result& r) {
+    const blake3pp::digest& d = r.d;
+    const double best = r.t.best;
     println(stdout, "{:<10} {}   ({}...)  [{:3.0f}% of raw]", label,
             b3tool::rate(bytes, best),
             d.to_hex().substr(0, 16), 100.0 * raw_s / best);
@@ -840,8 +859,8 @@ int run_file(const std::string& path, const bench_settings& s) {
     }
     if (trace) {
       print_trace_summary(
-          *trace, threads_for_trace, iowq_cpu_s,
-          b3tool::gib_per_s(bytes, best), &kernel);
+          *trace, threads_for_trace, r.iowq_cpu_s,
+          b3tool::gib_per_s(bytes, r.t.last), &r.kernel);
       const std::string file =
           trace_file_name(s.trace_path, label, !s.seq_only);
       if (b3tool::write_chrome_trace(file, *trace,
@@ -854,7 +873,8 @@ int run_file(const std::string& path, const bench_settings& s) {
     }
   };
 
-  run("seq", [&] { return blake3pp::hash_file(path.c_str(), opts); });
+  report("seq",
+         measure([&] { return blake3pp::hash_file(path.c_str(), opts); }));
 
   if (!s.seq_only) {
     auto engine = engine_threads(s.pool_threads);
@@ -864,8 +884,9 @@ int run_file(const std::string& path, const bench_settings& s) {
             b3tool::affinity_cpu_count() > 0
                 ? std::format("{} cpus", b3tool::affinity_cpu_count())
                 : std::string{"unknown"});
-    run("parallel",
-        [&] { return blake3pp::hash_file(path.c_str(), sched, opts); });
+    report("parallel", measure([&] {
+             return blake3pp::hash_file(path.c_str(), sched, opts);
+           }));
   }
   return digests_agree ? 0 : 1;
 }
