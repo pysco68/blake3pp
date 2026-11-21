@@ -71,36 +71,23 @@ typedef vuint32m1_t rvv_fixed_u32
 #endif
 
 // Which SOURCE spelling reaches the one-instruction rotate is a property of
-// the compiler, not of the hardware. Measured for rot(d ^ a, N), the shape
-// g actually uses, at both 128- and 256-bit width:
-//
-//                       clang 22        GCC 14/16
-//   generic shift-or    1x pshufb       pslld+psrld+por
-//   byte shuffle        N=16: pshuflw+pshufhw    1x pshufb
-//                       N=8:  1x pshufb          1x pshufb
-//
-// Mirror images: LLVM canonicalizes the shift-or rotate idiom straight to
-// pshufb, but lowers the byte-shuffle spelling to the 16-bit-lane pair for N==16
-// (both are legal; its cost model dislikes materializing the mask, even
-// though upstream's asm hoists exactly that mask out of the loop). GCC
-// never forms a shuffle from shift-or and needs the byte spelling. Neither
-// form is portable-optimal, so the choice is made here per compiler.
-// Forcing it with _mm256_shuffle_epi8 does NOT work: InstCombine folds a
-// constant-mask pshufb intrinsic back into a generic shuffle and lowers it
-// the same way. The split is stable across the clang range this project
-// builds with (18.1, 20.1 and 22 all lower both spellings identically),
-// so the predicate is a compiler-family choice, not a version workaround.
-//
-// Worth +4.0% avx2 and +4.2% sse42 on clang 22 / Zen 3+ (256 MiB, best of
-// 3, interleaved; the reference-kernel rows moved 0.8% over the same runs).
-// Not because it shrinks the loop; it does not: 1489 -> 1486 instructions,
-// because the freed pshuflw/pshufhw pair comes back as spills once the mask
-// occupies a register all loop long. What shortens is g's SERIAL chain, two
-// dependent shuffles down to one. Same lesson as the aarch64 sri escape:
-// on this kernel the metric is critical-path length, not instruction count.
+// the compiler, not of the hardware. For rot(d ^ a, N), the shape g uses,
+// at 128- and 256-bit width, LLVM canonicalizes the generic shift-or idiom
+// straight to one pshufb but lowers the explicit byte-shuffle spelling of
+// N == 16 to a pshuflw+pshufhw pair; GCC never forms a shuffle from
+// shift-or and needs the byte spelling. Neither form is portable-optimal,
+// so the choice is made here per compiler. Forcing it with
+// _mm256_shuffle_epi8 does not help: InstCombine folds a constant-mask
+// pshufb intrinsic back into a generic shuffle and lowers it the same way.
+// The split holds across clang 18.1, 20.1 and 22, so the predicate is a
+// compiler-family choice, not a version workaround. What it shortens is
+// g's serial chain, two dependent shuffles down to one, not the loop's
+// instruction count: on this kernel the metric is the critical path, as
+// with the aarch64 sri escape below. The figures are in
+// docs/performance.md, "Two spellings the compiler decides".
 // BLAKE3PP_KERNEL_ROT16_PER_COMPILER (cmake/ArchKernels.cmake) off gives
-// clang the byte shuffle for 16 like every other compiler: the spelling
-// before the split, kept buildable so the pair can be re-measured.
+// clang the byte shuffle for 16 like every other compiler, kept buildable
+// so the pair can be re-measured.
 #ifndef BLAKE3PP_KERNEL_ROT16_PER_COMPILER
 #define BLAKE3PP_KERNEL_ROT16_PER_COMPILER 1
 #endif

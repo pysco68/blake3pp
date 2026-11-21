@@ -274,6 +274,51 @@ Comparing providers across two probes rather than inside one run produced a
 phantom 20% gap once, from two different input counts and two different link
 setups. Compare inside one binary and one run, or not at all.
 
+### Two spellings the compiler decides
+
+Two kernel escapes exist only because of how a compiler lowers a spelling,
+and each answers to a switch in `cmake/ArchKernels.cmake` so it can be
+re-measured. Their conditions are beside the code (`src/kernel/rotate.hpp`,
+`src/kernel/transpose.hpp`); the evidence is here.
+
+**rot16 on x86 clang** (`BLAKE3PP_KERNEL_ROT16_PER_COMPILER`). For
+`rot(d ^ a, N)`, the shape g uses, at 128- and 256-bit width:
+
+| spelling | clang 22 | GCC 14 / 16 |
+|---|---|---|
+| generic shift-or | 1x pshufb | pslld + psrld + por |
+| byte shuffle, N = 16 | pshuflw + pshufhw | 1x pshufb |
+| byte shuffle, N = 8 | 1x pshufb | 1x pshufb |
+
+LLVM canonicalizes the shift-or rotate idiom to pshufb but lowers the
+byte-shuffle spelling of N = 16 to the 16-bit-lane pair; both are legal, and
+its cost model dislikes materializing the mask, even though upstream's
+assembly hoists exactly that mask out of the loop. Spelling rot16 as shift-or
+under clang is worth +4.0% on AVX2 and +4.2% on SSE4.2 (clang 22, Zen 3+,
+256 MiB, best of 3, interleaved; the reference-kernel rows moved 0.8% over
+the same runs). The loop does not shrink, 1489 to 1486 instructions, because
+the freed pair comes back as spills once the mask occupies a register for
+the whole loop; what shortens is g's serial chain, two dependent shuffles
+down to one. clang 18.1, 20.1 and 22 lower both spellings identically.
+
+**The eight-lane transpose under GCC** (`BLAKE3PP_KERNEL_VEXT_W8_GATHER`).
+With a raw vector-extension register at eight lanes and AVX-512 flags, GCC
+emits 50 vpermt2d for the shuffle network's cross-lane stage, one
+index-register permute per stage, and the staging gather is faster: on
+Zen 5, chunk shape at eight lanes, 2.54 GiB/s through the network against
+3.82 through the gather. The gather's object has more stack traffic (1305
+operands against 1175), so the cost is the permute chain, not spilling.
+Each of the escape's three conditions is measured: with only AVX2 the same
+source becomes 36 immediate-encoded vperm2i128 and the network wins (3.64
+against the gather's 2.95 on Zen 3+); over a `std::simd` register the
+network wins under GCC too, by 30% (AVX2 kernel, 3.46 against 2.6); and
+clang lowers the same network to 4.57 where GCC manages 2.54. Forcing the
+byte rotates to shift-or in that configuration makes it worse still (2.31),
+as the table above predicts. The one predicate covers both transposes, the
+message load and the chaining-value epilogue: sending the epilogue to the
+gather with the loads costs 8% of the one-block shape and saves 1.8% of the
+sixteen-block one. No variant in the default matrix is in this position.
+
 ### What the fat binary costs at the call boundary
 
 Every hashing call goes through a pointer to the running variant's
