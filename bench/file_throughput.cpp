@@ -2,8 +2,9 @@
 // First measures the RAW device read speed through the identical
 // windowed pipeline (same backend, window, queue depth; data delivered
 // and discarded, no hashing), then hashes for real, sequential and
-// parallel. The utilization column relates the two: 100% means the drive,
-// not the hash, is the limit.
+// parallel. The utilization column relates the two, the hashed rate as a
+// share of the raw one: near 100% the hash kept up with the drive at this
+// geometry, which does not say the drive could not go faster at another.
 //
 //   blake3pp_bench_file <FILE> [--reps N] [--window MiB] [--qd N]
 //                       [--no-direct] [--no-async] [--threads N]

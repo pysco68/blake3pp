@@ -26,9 +26,10 @@ import argparse
 import json
 import sys
 
-# A gap shorter than this is what a scheduler does between two runnable
-# pieces of work; a longer one means the thread went to sleep and had to
-# be woken. The split is what says whether the idleness is reachable.
+# Heuristic cutoff between a scheduler's hand-off between two runnable
+# pieces of work and a gap long enough to have involved a sleep and a
+# wake-up. The input is the agents' records, so a longer gap does not
+# prove the thread slept; the split says which idleness is worth chasing.
 NOISE_GAP_US = 20.0
 
 
