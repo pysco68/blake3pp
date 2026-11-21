@@ -116,9 +116,9 @@ else()
   # the run until the CI job's own limit, with nothing to say which case
   # was stuck. A deadlock is unbounded, so any finite limit catches it,
   # and the number is set by the slowest case doing real work: the
-  # reducer's property cases under GCC with address+undefined, which hash
-  # a couple of gigabytes each and take about four minutes there against
-  # under a second on the plain lanes.
+  # reducer's property cases, seconds on the plain lanes and minutes
+  # under GCC with address+undefined even at the reduced count those
+  # lanes run (BLAKE3PP_TEST_REDUCED_CASES above).
   #
   # PROCESSORS is what ctest -j<N> needs to know about a suite whose cases
   # run their own threads: without it the two parallelisms multiply. The

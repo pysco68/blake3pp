@@ -176,9 +176,8 @@ TEST_CASE("xof_many matches repeated compress_xof on every arch") {
 
 // Every input count from one to past two batches, one block and a whole
 // chunk each, with and without the counter stepping: the remainder of a
-// batch takes a different path for every count -- padded on the wide
-// kernel, handed to a narrower one, or compressed one at a time -- and
-// resolve()'s ladder chooses by the count, so each count is its own case.
+// batch is either a padded wide call or inputs compressed one at a time,
+// decided by the count, so each count is its own case.
 TEST_CASE("hash_many agrees with the oracle for every remainder") {
   constexpr std::size_t max_inputs = 2 * blake3pp::kern::max_simd_degree + 3;
   constexpr std::size_t max_blocks = chunk_len / block_len;

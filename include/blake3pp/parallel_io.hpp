@@ -307,8 +307,8 @@ template <stack_budget Budget>
 // away before the pool sees any of it, where a half-window hand-over
 // starts the pool after four. Measured at 2 GiB from a page-cache file,
 // six counterbalanced rounds per cell, without the hand-over: `dd bs=1M`
-// into the stdin path is 12% slower on Linux (0 of 6 pairs won), and on
-// an M2 `cat`, `dd bs=1M` and `dd bs=64k` are 7.9-18.7% slower.
+// into the stdin path is slower on Linux in every pair (0 of 6 won), and
+// on an M2 `cat`, `dd bs=1M` and `dd bs=64k` are 7.9-18.7% slower.
 //
 // Windows does not. Its pipe cannot be widened and holds about one
 // producer write, so the producer paces every window either way, and the

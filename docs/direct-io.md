@@ -32,7 +32,8 @@ first reopen and, if that is refused, asks again for the asynchronous
 handle alone before falling back further. The asynchrony is kept on its
 own deliberately: `NO_BUFFERING` is usually what a filesystem (SMB
 shares, some virtual volumes) actually rejects, and buffered-but-async
-reads measure within noise of direct-and-async ones on Windows, so
+reads measured within noise of direct-and-async ones on the Windows
+machines tried, so
 giving up both together for a refusal that only concerned one of them
 would discard the half that still works.
 

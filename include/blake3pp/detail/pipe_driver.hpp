@@ -41,9 +41,9 @@
 // platforms other than Darwin and Emscripten the reader therefore watches
 // an empty stream for a bounded, adaptive budget before it sleeps
 // (stream_watch). Measured on Linux over 2 GiB from a page-cache file,
-// `dd bs=512` and `dd bs=4096` into the stdin path take 25% and 27% less
-// wall with the watch, and 13% and 19% less CPU across both processes:
-// the sleeps it removes were themselves system time.
+// `dd bs=512` and `dd bs=4096` into the stdin path take less wall with
+// the watch and less CPU across both processes: the sleeps it removes
+// were themselves system time.
 //
 // A short flush is a multiple of the flush quantum (one part of the
 // window grid), which keeps every extent a run of whole, aligned parts:
@@ -241,7 +241,7 @@ class stream_reader {
   // cut one call into several. It would also change what the loop hands
   // over: an ask the queue can fill comes back whole, which sends the
   // loop round again instead of flushing. Measured on Linux, a 1 MiB bound
-  // was 7% slower than none where the producer keeps up. POSIX therefore
+  // was slower than none where the producer keeps up. POSIX therefore
   // answers zero.
   [[nodiscard]] std::size_t read_bound() const noexcept;
 

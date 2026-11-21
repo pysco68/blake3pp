@@ -149,9 +149,10 @@ target_compile_definitions(blake3pp_features
 # (include/blake3pp/detail/io_geometry.hpp). A device is not what bounds it
 # -- NVMe takes tens of thousands of outstanding commands -- the arena is:
 # every window in flight costs window_bytes, so 256 at the default 8 MiB
-# window is 2 GiB, and the measured sweet spot on every device so far is
-# four to eight. The ceiling is a guard against a typo, and a caller who
-# knows the device and the budget moves it.
+# window is 2 GiB, and the measured devices land at a depth of four to
+# eight, or sixteen where they want more bytes in flight
+# (docs/performance.md). The ceiling is a guard against a typo, and a
+# caller who knows the device and the budget moves it.
 set(BLAKE3PP_MAX_QUEUE_DEPTH "" CACHE STRING
   "Deepest I/O queue a caller may ask for [default 256]")
 if(BLAKE3PP_MAX_QUEUE_DEPTH)

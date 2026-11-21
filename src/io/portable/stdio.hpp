@@ -60,8 +60,9 @@ class stdio_source {
 
   stdio_source(const std::filesystem::path& path,
                const file_open_options& how) {
-    // The Microsoft CRT deprecates std::fopen in favour of fopen_s, which
-    // opens without sharing; std::fopen is the call this source means.
+    // The Microsoft CRT deprecates fopen and _wfopen in favour of fopen_s
+    // and _wfopen_s, which open without sharing; the sharing open is the
+    // call this source means.
 #if defined(__clang__)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"

@@ -30,9 +30,10 @@ namespace blake3pp::detail::ex_compat {
 // 'completion_signatures_of_t'", which does not mention the sender at
 // all.
 //
-// Re-verified against the pinned providers: `let_value` still reproduces
-// it, `then` and `when_all` no longer do. One adaptor is enough, so the
-// rule stands as written.
+// Re-verified against the pinned providers (stdexec main of 2026-10-14
+// and beman.execution main of 2026-10-11, cmake/StdFeatures.cmake):
+// `let_value` still reproduces it, `then` and `when_all` no longer do.
+// One adaptor is enough, so the rule stands as written.
 #define BLAKE3PP_EX_COMPLETION_SIGNATURES(...)                        \
   using completion_signatures = ::blake3pp::ex::completion_signatures<__VA_ARGS__>;  \
   template <class Sndr, class... Env>                                 \

@@ -217,9 +217,8 @@ namespace {
 // A probe is a system call, so stream_watch paces them by the clock, one
 // per microsecond, rather than by a count of pause instructions, whose
 // cost differs from core to core. Measured on Linux, the watch lowered
-// total CPU across producer and consumer (13% at 512-byte producer
-// writes, 19% at 4 KiB): the sleeps it removes were themselves system
-// time.
+// total CPU across producer and consumer at 512-byte and 4 KiB producer
+// writes: the sleeps it removes were themselves system time.
 //
 // One probe precedes every read of a blocking descriptor, and what it
 // costs is a property of the platform, not of the watch. On Linux a

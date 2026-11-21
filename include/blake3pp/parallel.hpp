@@ -204,10 +204,10 @@ namespace detail {
 // to max_window_bytes therefore runs as one window if its size is a power
 // of two and as two otherwise.
 //
-// One window per span against fixed 8 MiB windows, 16 threads, ABBA,
-// eight samples a side, medians: +8% at 8 MiB, +15% at 64 MiB, +53% at
-// 1 GiB, where the fixed windows are 128 narrow fan-outs against one
-// wide one.
+// One window per span measured ahead of fixed 8 MiB windows at every
+// size from 8 MiB to 1 GiB (ABBA, eight samples a side, medians), the gap
+// widest at 1 GiB, where the fixed windows are 128 narrow fan-outs
+// against one wide one.
 //
 // default_window_bytes is only the floor: a span at or below it is one
 // window either way.

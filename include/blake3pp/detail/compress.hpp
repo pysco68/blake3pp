@@ -407,13 +407,13 @@ struct window_compress {
 // part of the bulk, and the fold behind it, then run on an agent of
 // sched. The driver's share of a window's compute is that enqueue and
 // nothing else, which is what lets one thread drive the reads for a
-// whole file while sitting parked over 99% of the time.
+// whole file while sitting parked for nearly all of the run.
 //
 // A provider whose bulk ran its function on the thread that started the
 // sender would move the entire compression onto the driver instead, and
 // the driver's busy share in trace_buffer::driver() is where that would
-// show. Measured on both providers a preset can select: stdexec and
-// beman.execution both leave the driver at or below 1%.
+// show. Both providers a preset can select, stdexec and beman.execution,
+// leave the driver parked.
 //
 // The fold runs on whichever agent finished the bulk, so the driver
 // thread never touches it either. The window chain around this sender
