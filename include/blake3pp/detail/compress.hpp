@@ -12,17 +12,17 @@
 #include <array>
 #include <atomic>
 #include <bit>
-#include <chrono>
 #include <cassert>
-
-#include <blake3pp/detail/contract.hpp>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 #include <blake3pp/core.hpp>
+#include <blake3pp/detail/contract.hpp>
 #include <blake3pp/detail/current_cpu.hpp>
 #include <blake3pp/detail/ex.hpp>
 #include <blake3pp/detail/stack_budget.hpp>
@@ -77,6 +77,26 @@ struct part_trace {
   std::uint32_t part_chunks;
   std::atomic<std::uint64_t> busy_ns{0};
   std::atomic<std::uint32_t> active{0};
+
+  // One agent_record for this window, or nothing when the buffer's agent
+  // storage is full. parts == 0 marks the fold.
+  void record_agent(trace_clock::time_point t_begin,
+                    std::chrono::nanoseconds busy,
+                    std::chrono::nanoseconds min_part,
+                    std::chrono::nanoseconds max_part, std::uint32_t parts,
+                    std::uint32_t cpu) const noexcept {
+    if (agent_record* const r = buf->claim_agent()) {
+      *r = {.window = window,
+            .t_begin = t_begin,
+            .busy = busy,
+            .min_part = min_part,
+            .max_part = max_part,
+            .parts = parts,
+            .part_chunks = part_chunks,
+            .cpu = cpu,
+            .file = file};
+    }
+  }
 };
 
 // The schedule-and-bulk sender that runs body(i) for every i in [0, n).
@@ -138,56 +158,47 @@ template <bool Traced, class Scheduler, stack_budget Budget,
                return;
              }
              trace_buffer& buf = *pt->buf;
-             const bool per_agent = buf.wants_agents();
              const trace_clock::time_point t_begin = buf.now();
              trace_clock::time_point t = t_begin;
              std::uint32_t parts = 0;
              std::chrono::nanoseconds min_part = std::chrono::nanoseconds::max();
              std::chrono::nanoseconds max_part{};
-             std::uint32_t cpu = ~std::uint32_t{0};
-             if (per_agent) {
-               cpu = current_cpu();
+             // The claim loop, instantiated once with a clock read per part
+             // for the agent record and once without, so neither runs a
+             // per-part branch.
+             const auto claim = [&]<bool PerAgent>(
+                                    std::bool_constant<PerAgent>) noexcept {
                do {
                  body(i);
-                 const trace_clock::time_point t_end = buf.now();
-                 const std::chrono::nanoseconds d = t_end - t;
-                 min_part = std::min(min_part, d);
-                 max_part = std::max(max_part, d);
-                 t = t_end;
+                 if constexpr (PerAgent) {
+                   const trace_clock::time_point t_end = buf.now();
+                   const std::chrono::nanoseconds d = t_end - t;
+                   min_part = std::min(min_part, d);
+                   max_part = std::max(max_part, d);
+                   t = t_end;
+                 }
                  ++parts;
                  if (parts_stopped(tok)) {
                    break;
                  }
                  i = next.fetch_add(1, std::memory_order_relaxed);
                } while (i < n);
-             } else {
-               do {
-                 body(i);
-                 ++parts;
-                 if (parts_stopped(tok)) {
-                   break;
-                 }
-                 i = next.fetch_add(1, std::memory_order_relaxed);
-               } while (i < n);
-               t = buf.now();
-             }
-             const std::chrono::nanoseconds busy = t - t_begin;
-             pt->busy_ns.fetch_add(static_cast<std::uint64_t>(busy.count()),
-                                   std::memory_order_relaxed);
-             pt->active.fetch_add(1, std::memory_order_relaxed);
-             if (per_agent) {
-               if (agent_record* const r = buf.claim_agent()) {
-                 r->window = pt->window;
-                 r->file = pt->file;
-                 r->t_begin = t_begin;
-                 r->busy = busy;
-                 r->min_part = min_part;
-                 r->max_part = max_part;
-                 r->parts = parts;
-                 r->part_chunks = pt->part_chunks;
-                 r->cpu = cpu;
+               if constexpr (!PerAgent) {
+                 t = buf.now();
                }
+             };
+             if (buf.wants_agents()) {
+               const std::uint32_t cpu = current_cpu();
+               claim(std::true_type{});
+               pt->record_agent(t_begin, t - t_begin, min_part, max_part,
+                                parts, cpu);
+             } else {
+               claim(std::false_type{});
              }
+             pt->busy_ns.fetch_add(
+                 static_cast<std::uint64_t>((t - t_begin).count()),
+                 std::memory_order_relaxed);
+             pt->active.fetch_add(1, std::memory_order_relaxed);
            });
   } else {
     return ex::schedule(sched) |
@@ -205,12 +216,6 @@ template <bool Traced, class Scheduler, stack_budget Budget,
 }
 
 
-}  // namespace detail
-
-namespace detail {
-
-// The part size of a full window: the same arithmetic wherever a window
-// is compressed, so a window folds identically whichever path ran it.
 // One window's compress stage, and everything it touches.
 //
 // A window's compress stage keeps the part table and the pull counter in its
@@ -408,30 +413,25 @@ class fold_timer {
   explicit fold_timer(part_trace* pt) noexcept
       : pt_(pt != nullptr && pt->buf != nullptr && pt->buf->wants_agents()
                 ? pt
-                : nullptr),
-        t_begin_(pt_ != nullptr ? pt_->buf->now() : trace_clock::time_point{}) {}
+                : nullptr) {
+    if (pt_ != nullptr) {
+      t_begin_ = pt_->buf->now();
+      cpu_ = current_cpu();
+    }
+  }
   fold_timer(const fold_timer&) = delete;
   fold_timer& operator=(const fold_timer&) = delete;
   ~fold_timer() {
-    if (pt_ == nullptr) {
-      return;
-    }
-    if (agent_record* const r = pt_->buf->claim_agent()) {
-      const trace_clock::time_point t_end = pt_->buf->now();
-      r->window = pt_->window;
-      r->file = pt_->file;
-      r->t_begin = t_begin_;
-      r->busy = t_end - t_begin_;
-      r->min_part = r->max_part = {};
-      r->parts = 0;
-      r->part_chunks = pt_->part_chunks;
-      r->cpu = current_cpu();
+    if (pt_ != nullptr) {
+      pt_->record_agent(t_begin_, pt_->buf->now() - t_begin_, {}, {},
+                        /*parts=*/0, cpu_);
     }
   }
 
  private:
   part_trace* pt_;
-  trace_clock::time_point t_begin_;
+  trace_clock::time_point t_begin_{};
+  std::uint32_t cpu_ = 0;
 };
 
 template <bool Traced, stack_budget Budget, class Scheduler,
