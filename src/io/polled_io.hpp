@@ -166,7 +166,6 @@ class polled_reader {
       : window_(rounded_window_bytes(opts.window_bytes)),
         qd_(clamp_queue_depth(opts.queue_depth)),
         slots_(qd_),
-        pool_(make_aligned_buffer(std::size_t{qd_} * window_)),
         ctx_(reader_context_options{.async = opts.async,
                                     .offload_submit = opts.offload_submit,
                                     .ioring = opts.ioring},
@@ -174,6 +173,16 @@ class polled_reader {
         file_(ctx_, std::forward<FileArgs>(file_args)...) {
     num_windows_ = ceil_div(file_.size(), window_);
     const std::uint64_t initial = std::min<std::uint64_t>(qd_, num_windows_);
+    // The arena is sized once the file's size is known: no more slots
+    // than the file has windows, and a file smaller than one window gets
+    // a slot of its own size, rounded up to the direct-I/O granule so
+    // every slot stays aligned. An empty file allocates nothing.
+    if (initial > 0) {
+      slot_bytes_ = static_cast<std::size_t>(std::min<std::uint64_t>(
+          window_, ceil_div(file_.size(), direct_align) * direct_align));
+      pool_ = make_aligned_buffer(static_cast<std::size_t>(initial) *
+                                  slot_bytes_);
+    }
     for (unsigned s = 0; s < initial; ++s) {
       assign(s);
     }
@@ -192,7 +201,8 @@ class polled_reader {
   }
 
   [[nodiscard]] std::span<std::byte> buf(unsigned slot) const noexcept {
-    return {pool_.get() + static_cast<std::size_t>(slot) * window_, window_};
+    return {pool_.get() + static_cast<std::size_t>(slot) * slot_bytes_,
+            slot_bytes_};
   }
 
   void assign(unsigned s) {
@@ -208,6 +218,7 @@ class polled_reader {
   }
 
   std::size_t window_;
+  std::size_t slot_bytes_ = 0;  // window_, or the whole file when smaller
   unsigned qd_;
   std::uint64_t num_windows_ = 0;
   std::uint64_t next_submit_ = 0;
