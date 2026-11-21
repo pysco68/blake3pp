@@ -2489,36 +2489,49 @@ TEST_CASE("a failed transfer's error survives the lane's encoding") {
   }
 }
 
-TEST_CASE("io_lanes starts on first use and not before") {
+// The pump's lanes are its own threads: a pushed transfer is performed on
+// one of them, not on the polling thread, and the lane wakes the owner.
+TEST_CASE("the deferred pump performs a transfer on a lane and wakes its owner") {
+  struct op {
+    op* next_deferred = nullptr;
+    bool cancelled = false;
+    std::error_code result;
+    std::thread::id ran_on;
+    void lane_queued(std::chrono::steady_clock::time_point) noexcept {}
+    void lane_taken(std::chrono::steady_clock::time_point) noexcept {}
+    void device_begin() noexcept {}
+    void device_end() noexcept {}
+    void set_result(std::error_code e) noexcept { result = e; }
+  };
   struct owner {
     std::atomic<int> wakes{0};
-    std::atomic<int> bodies{0};
     void wake() noexcept { wakes.fetch_add(1); }
   } o;
-  io_impl::io_lanes lanes(io_impl::io_lanes::waker<owner>(), &o, 3);
-  // Nothing has asked it to do anything, so there is no thread yet --
-  // which is what keeps a context whose engine took everything from
-  // paying for one.
-  CHECK_FALSE(lanes.running());
-  CHECK(lanes.count() == 3);
+  op a;
+  {
+    io_impl::deferred_pump<op, owner> pump(
+        o,
+        +[](op& x) noexcept {
+          x.ran_on = std::this_thread::get_id();
+          return std::error_code{};
+        },
+        3);
+    // Before the first push, the lanes the pump will ask for.
+    CHECK(pump.depth() == 3);
 
-  const bool started = lanes.start(
-      +[](void* p) noexcept {
-        auto* const self = static_cast<owner*>(p);
-        self->bodies.fetch_add(1);
-        self->wake();
-      },
-      nullptr, &o);
-  CHECK(started);
-  CHECK(lanes.running());
-  CHECK(lanes.count() == 3);
-  // Idempotent: a second ask does not start a second set.
-  CHECK(lanes.start(+[](void*) noexcept {}, nullptr, &o));
-  lanes.stop();
-  CHECK(o.bodies.load() == 3);
-  CHECK(o.wakes.load() == 3);
-  // Idempotent the other way too, which is what the destructor relies on.
-  lanes.stop();
+    pump.push(a);
+    op* done = nullptr;
+    while ((done = pump.take_done()) == nullptr) {
+      std::this_thread::yield();
+    }
+    CHECK(done == &a);
+    CHECK_FALSE(a.result);
+    CHECK(a.ran_on != std::this_thread::get_id());
+    CHECK(pump.depth() == 3);
+  }
+  // The lane wakes the owner after it has published the transfer, so the
+  // wake is counted once the pump's destructor has joined the lane.
+  CHECK(o.wakes.load() >= 1);
 }
 
 TEST_CASE("a file closed with a transfer in a lane waits the lane out") {

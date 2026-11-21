@@ -158,8 +158,7 @@ class completion_context {
                      unsigned max_inflight)
       : engine_(opts, max_inflight),
         // Declared last, and initialized last: see the member list.
-        pump_(io_lanes::waker<completion_context>(), this, &perform_deferred,
-              lanes_for(max_inflight)) {}
+        pump_(*this, &perform_deferred, lanes_for(max_inflight)) {}
   completion_context(const completion_context&) = delete;
   completion_context& operator=(const completion_context&) = delete;
 
@@ -566,7 +565,7 @@ class completion_context {
   // The lanes that serve what the kernel will not take. Declared last, so
   // the destructor's join runs while the engine its wake() reaches is
   // still alive. Do not move this up.
-  deferred_pump<transfer> pump_;
+  deferred_pump<transfer, completion_context> pump_;
 };
 
 }  // namespace blake3pp::detail::io_impl
