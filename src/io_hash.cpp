@@ -64,7 +64,14 @@ void update_file(hasher& h, const std::filesystem::path& path,
       rec->t_wait_begin = t_wait_begin;
       rec->t_ready = trace->now();
     }
-    h.update(w->bytes);
+    // The file's last window may be its message's end: update_last() lets
+    // the final chunk join a wide batch, and a caller that goes on
+    // updating after the file loses only that batching.
+    if (w->last) {
+      h.update_last(w->bytes);
+    } else {
+      h.update(w->bytes);
+    }
     if (rec) {
       rec->t_joined = rec->t_absorbed = trace->now();
     }

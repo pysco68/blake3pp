@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <initializer_list>
 #include <ios>
 #include <limits>
 #include <optional>
@@ -407,6 +408,63 @@ TEST_CASE("update_file hashes files in sequence, aligned and not") {
     blake3pp::update_file(mixed, fa.path, opts);
     blake3pp::update_file(mixed, fb.path, sched, opts);
     CHECK(mixed.finalize() == expected);
+  }
+}
+
+// The sequential reader hands a file's last window to update_last(),
+// which batches the final chunk on the promise that the message ends
+// there. The promise is not binding: whatever follows the file must hash
+// as if it had not been made, in every mode and at every chunk boundary.
+TEST_CASE("a small file's last window composes with what comes before and after") {
+  std::array<std::byte, blake3pp::key_size> key{};
+  for (std::size_t i = 0; i < key.size(); ++i) {
+    key[i] = static_cast<std::byte>(i * 7 + 1);
+  }
+  const auto make = [&](int mode) {
+    switch (mode) {
+      case 1: return blake3pp::hasher::keyed(key);
+      case 2: return blake3pp::hasher::derive_key("blake3pp update_last test");
+      default: return blake3pp::hasher{};
+    }
+  };
+  const auto prefix = make_input(1500);
+  const auto suffix = make_input(3000);
+  for (const std::size_t len :
+       {std::size_t{0}, std::size_t{1}, std::size_t{1023}, std::size_t{1024},
+        std::size_t{1025}, std::size_t{2048}, std::size_t{8192},
+        std::size_t{8193}, std::size_t{65536}}) {
+    CAPTURE(len);
+    const auto content = make_input(len);
+    const temp_file f(content);
+    for (const int mode : {0, 1, 2}) {
+      CAPTURE(mode);
+      const auto in_memory = [&](std::initializer_list<
+                                 const std::vector<std::byte>*> parts) {
+        blake3pp::hasher h = make(mode);
+        for (const auto* p : parts) {
+          h.update(*p);
+        }
+        return h.finalize();
+      };
+      blake3pp::hasher alone = make(mode);
+      blake3pp::update_file(alone, f.path);
+      CHECK(alone.finalize() == in_memory({&content}));
+
+      blake3pp::hasher after = make(mode);
+      after.update(prefix);
+      blake3pp::update_file(after, f.path);
+      CHECK(after.finalize() == in_memory({&prefix, &content}));
+
+      blake3pp::hasher before = make(mode);
+      blake3pp::update_file(before, f.path);
+      before.update(suffix);
+      CHECK(before.finalize() == in_memory({&content, &suffix}));
+
+      blake3pp::hasher twice = make(mode);
+      blake3pp::update_file(twice, f.path);
+      blake3pp::update_file(twice, f.path);
+      CHECK(twice.finalize() == in_memory({&content, &content}));
+    }
   }
 }
 
