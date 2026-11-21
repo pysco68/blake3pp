@@ -472,11 +472,10 @@ class update_file_op final : public pipeline_node {
   }
 
   void round() noexcept override {
-    if (!opened_) {
-      opened_ = true;
+    if (phase_ == phase::unopened) {
       open();
     }
-    if (!live_) {
+    if (phase_ != phase::running) {
       return;
     }
     try {
@@ -488,11 +487,19 @@ class update_file_op final : public pipeline_node {
       // report from the next round.
       scope_->abandon();
       eptr_ = std::current_exception();
-      live_ = false;
+      phase_ = phase::failed;
     }
   }
 
  private:
+  // Where the operation is. The first round opens it, which ends in
+  // running, failed (eptr_ holds why) or settled: begin() found nothing
+  // to drive, an empty file or a token already stopped. A running
+  // operation fails if a round throws, and is otherwise finished when its
+  // scope says so. file_, scope_ and cells_ are engaged in that order by
+  // open(), and only as far as it got.
+  enum class phase : std::uint8_t { unopened, running, failed, settled };
+
   // The first round's work, on the running thread.
   void open() noexcept {
     try {
@@ -513,20 +520,20 @@ class update_file_op final : public pipeline_node {
                          .stop_token = stop_.get_token()},
                      tracer_);
       cells_.emplace(scope_->count());
-      live_ = scope_->begin(watch_);
+      phase_ = scope_->begin(watch_) ? phase::running : phase::settled;
     } catch (...) {
       eptr_ = std::current_exception();
-      live_ = false;
+      phase_ = phase::failed;
     }
   }
 
  public:
   [[nodiscard]] bool finished() const noexcept override {
-    return !live_ || scope_->status().done;
+    return phase_ != phase::running || scope_->status().done;
   }
 
   [[nodiscard]] unsigned outstanding() const noexcept override {
-    return live_ ? scope_->status().outstanding : 0;
+    return phase_ == phase::running ? scope_->status().outstanding : 0;
   }
 
   void request_stop() noexcept override { stop_.request_stop(); }
@@ -535,21 +542,24 @@ class update_file_op final : public pipeline_node {
     // The receiver's stop is done with before anything is reported: the
     // callback's destructor waits out one already running.
     rcvr_watch_.reset();
-    if (!live_) {
-      // Never ran, or gave up mid-round.
-      watch_.reset();
-      if (eptr_) {
+    switch (phase_) {
+      case phase::failed:
+        watch_.reset();
         blake3pp::ex::set_error(std::move(rcvr_), std::move(eptr_));
         return;
-      }
-      // begin() said there was nothing to drive: an empty file, or a
-      // token that was already stopped.
-      if (scope_ && scope_->stopped()) {
-        blake3pp::ex::set_stopped(std::move(rcvr_));
+      case phase::unopened:
+      case phase::settled:
+        // Nothing to drive: an empty file, or a token that was already
+        // stopped.
+        watch_.reset();
+        if (scope_ && scope_->stopped()) {
+          blake3pp::ex::set_stopped(std::move(rcvr_));
+        } else {
+          complete_value();
+        }
         return;
-      }
-      complete_value();
-      return;
+      case phase::running:
+        break;
     }
     // end() drains the reducer into the hasher, so the contract checks on
     // that path (contract.hpp) throw from here rather than from a stage;
@@ -604,7 +614,7 @@ class update_file_op final : public pipeline_node {
   }
 
   basic_io_context<Budget>* ctx_;
-  bool opened_ = false;
+  phase phase_ = phase::unopened;
   // Declared before h_, which points into it when this operation owns
   // its hasher.
   std::optional<hasher> own_h_;
@@ -623,7 +633,6 @@ class update_file_op final : public pipeline_node {
   typename scope_type::stop_watch watch_;
   std::optional<receiver_watch> rcvr_watch_;
   std::exception_ptr eptr_;
-  bool live_ = false;
 };
 
 // set_value_t() for the update form and set_value_t(digest) for the hash
