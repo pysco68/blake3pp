@@ -4,12 +4,9 @@
 //
 // Every backend in this directory degrades: io_uring to pread, the I/O
 // ring to the completion port to ReadFile, libdispatch to pread, POSIX
-// AIO to pread. That ladder used to exist only as prose in the backend
-// headers, as `if` branches in their constructors and as a suffix on a
-// file's name(). Nothing could walk it, so blake3pp::compiled_io_engines()
-// was given a hand-written list of what each platform compiles instead,
-// and the list was wrong for Windows the day it was written. This
-// header is the vocabulary that replaces it.
+// AIO to pread. This header is the vocabulary code walks that ladder
+// with: blake3pp::compiled_io_engines() is the chain itself, not a
+// per-platform table.
 //
 // Each context declares two compile-time facts and answers one runtime
 // question:
@@ -25,13 +22,10 @@
 // a constructed context hands back is the rung it landed on, which is
 // the engine a fresh open uses.
 //
-// This is the DECLARATION form. The composition form -- every rung a
-// real object, the way windows_engine already holds a real
-// ioring_engine or a real iocp_engine -- is a separate question. The
-// synchronous rung a POSIX context degrades to is served inline from
-// its deferred_ list, which is where the contract's hardest rule lives
-// (a drain must not read a transfer). Declaring a rung moves no code;
-// giving it an object does.
+// The rungs are declarations, not objects. The synchronous rung every
+// context degrades to is the deferred pump inside completion_context
+// (lanes.hpp): its transfers run on the pump's I/O lanes, or on the
+// polling thread inside poll() when no lane could be started.
 //
 // Internal to src/io/, never installed.
 
@@ -49,16 +43,14 @@ namespace blake3pp::detail::io_impl {
 // Which rung a constructed context landed on, and whether that answer
 // can change.
 //
-// A context that could not get io_uring because the descriptor table
-// was full says nothing about the kernel: with the descriptors
-// returned, a real open engages the ring microseconds later. The
-// FreeBSD AIO queue limit is a sysctl an administrator can raise while
-// the process runs, and the Windows ring's completion event is a handle
-// that can simply fail to be created. So a refusal says whether it can
-// be taken back, and only a settled verdict may be remembered. The
-// first version of this code remembered all of them, arguing from the
-// CPU probe that a machine cannot grow a feature it lacks -- true of
-// AVX-512, false of every refusal here.
+// A refusal is not always a fact about the machine. A context that
+// could not get io_uring because the descriptor table was full says
+// nothing about the kernel: with the descriptors returned, a real open
+// engages the ring microseconds later. The FreeBSD AIO queue limit is a
+// sysctl an administrator can raise while the process runs, and the
+// Windows ring's completion event is a handle that can fail to be
+// created. So a verdict says whether it can be taken back, and only a
+// settled one may be remembered.
 struct rung_verdict {
   io_engine engine;  // the rung this context actually engaged
   bool settled;      // false while the same question may answer otherwise
@@ -91,16 +83,16 @@ struct rung_verdict {
   }
 }
 
-// The rungs that are inlined code rather than objects.
+// The rungs that are not objects: the synchronous fallback of every
+// context. Its transfers are posix_file's pread and pwrite, or
+// win_file's ReadFile and WriteFile loops, run by the deferred pump
+// (lanes.hpp) on its I/O lanes, or on the polling thread inside poll()
+// when no lane could be started. There is no class to ask, so these
+// declare the engine's name and that nothing is below it. Nothing
+// constructs one.
 //
-// A POSIX context that cannot have its async engine serves every
-// transfer from its own deferred_ list, through posix_file's pread and
-// pwrite; a Windows one calls ReadFile on the calling thread. There is
-// no class to ask, so these declare for them: the engine's name, and
-// that nothing is below it. Nothing constructs one.
-//
-// They are the floor in the strong sense too. A kernel can refuse
-// io_uring; none refuses pread(). That is what makes
+// They are the floor in the strong sense too: a kernel can refuse
+// io_uring, none refuses pread(). That is what makes
 // available_io_engines() non-empty and best_io_engine() always
 // answerable.
 struct posix_sync_rung {

@@ -1,18 +1,12 @@
 #pragma once
 
-// The portable boundary over OS-native file reading. One interface, the
-// fastest backend the platform and filesystem allow, decided at runtime:
-//
-//   Linux:  io_uring + O_DIRECT (async, page-cache-bypassing) with graceful
-//           per-feature fallback (no O_DIRECT support -> buffered io_uring;
-//           no io_uring -> synchronous pread)
-//   Windows: IOCP + FILE_FLAG_NO_BUFFERING (async, page-cache-bypassing)
-//           with the same per-feature fallback (no port -> sync ReadFile)
-//   macOS:  GCD (libdispatch pool) + F_NOCACHE (async, page-cache-
-//           bypassing for uncached data; already-cached pages still come
-//           from RAM) with the same fallback (no async -> sync pread)
-//   POSIX:  synchronous pread
-//   other:  buffered stdio
+// The portable boundary over OS-native file reading: one interface over
+// the fastest backend the platform and the filesystem allow, decided at
+// runtime. src/io/native.hpp names the backend each OS gets (io_uring,
+// the Windows I/O ring or completion port, libdispatch, FreeBSD AIO,
+// POSIX pread, or stdio), each backend's header says what it degrades
+// to when the cache bypass or the asynchronous facility is refused, and
+// backend() names the engine a reader actually engaged.
 //
 // The model: the file is a sequence of fixed-size windows. queue_depth
 // buffers are allocated once at construction, and that is the only

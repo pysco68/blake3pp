@@ -111,8 +111,8 @@ namespace rung = detail::io_impl;
 
 // How many rungs the native context's chain has, and the engines along
 // it. The recursion ends at the floor, whose `rung_below` is void: a
-// synchronous rung served from a context's own deferred_ list, declared
-// in ladder.hpp because there is no object to ask.
+// synchronous rung served by the context's deferred pump, declared in
+// ladder.hpp because there is no object to ask.
 template <class R>
 consteval std::size_t rung_depth() {
   if constexpr (std::is_void_v<typename R::rung_below>) {
@@ -163,10 +163,7 @@ static_assert(ladder_descends(),
               "each rung must defer to one the .def ranks below it");
 
 // Nothing hangs below a synchronous rung, so a refusal anywhere on the
-// ladder lands on a rung that does the transfer on the calling thread.
-// The old file meant this when it returned `floor_engine` as the
-// "async was refused" answer, where it held only by accident of the
-// ranks.
+// ladder lands on a rung the deferred pump serves.
 consteval bool sync_rungs_are_final() {
   bool seen_sync = false;
   for (const io_engine e : ladder) {
