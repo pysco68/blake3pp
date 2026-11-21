@@ -39,13 +39,14 @@
 #include <utility>
 #include <vector>
 
+#include "io/completion_context.hpp"
 #include "io/fd.hpp"
 #include "io/io_context.hpp"
 #include "io/ladder.hpp"
+#include "io/offset.hpp"
 #include "io/options.hpp"
-#include "io/waiter.hpp"
-#include "io/completion_context.hpp"
 #include "io/posix/file.hpp"
+#include "io/waiter.hpp"
 
 namespace blake3pp::detail::io_impl {
 
@@ -539,7 +540,7 @@ class uring_engine {
       if (how.write && how.preallocate_bytes > 0) {
         [[maybe_unused]] const int refused =
             ::fallocate(fd_plain(), 0, 0,
-                        static_cast<off_t>(how.preallocate_bytes));
+                        os_offset<::off_t>(how.preallocate_bytes));
       }
       if (how.direct_io) {
         // Not TRUNC on the reopen: already truncated, and the tail keeps
@@ -554,7 +555,7 @@ class uring_engine {
     // Trims a preallocation back to what was written. Harmless when
     // nothing was preallocated, which is what a reader's file is.
     void set_size(std::uint64_t bytes) {
-      if (::ftruncate(fd_plain(), static_cast<off_t>(bytes)) != 0) {
+      if (::ftruncate(fd_plain(), os_offset<::off_t>(bytes)) != 0) {
         throw_errno("ftruncate");
       }
     }

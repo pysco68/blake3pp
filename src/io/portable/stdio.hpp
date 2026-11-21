@@ -17,6 +17,7 @@
 #include "io/fd.hpp"
 #include "io/io_context.hpp"
 #include "io/ladder.hpp"
+#include "io/offset.hpp"
 #include "io/options.hpp"
 #include "io/sync_context.hpp"
 
@@ -29,12 +30,12 @@ namespace blake3pp::detail::io_impl {
 // 64-bit call each platform offers.
 inline int seek64(std::FILE* f, std::uint64_t off) noexcept {
 #if defined(_MSC_VER)
-  return _fseeki64(f, static_cast<__int64>(off), SEEK_SET);
+  return _fseeki64(f, os_offset<__int64>(off), SEEK_SET);
 #elif defined(_WIN32)
-  return fseeko64(f, static_cast<off64_t>(off), SEEK_SET);
+  return fseeko64(f, os_offset<off64_t>(off), SEEK_SET);
 #else
   // POSIX, including macOS and Emscripten (musl's off_t is always 64-bit).
-  return ::fseeko(f, static_cast<::off_t>(off), SEEK_SET);
+  return ::fseeko(f, os_offset<::off_t>(off), SEEK_SET);
 #endif
 }
 

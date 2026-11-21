@@ -19,6 +19,7 @@
 #include <system_error>
 
 #include "io/fd.hpp"
+#include "io/offset.hpp"
 #include "io/options.hpp"
 #include "io/transfer.hpp"
 
@@ -104,7 +105,7 @@ struct posix_file {
     std::size_t got = 0;
     while (got < dst.size()) {
       const ssize_t n = ::pread(use_fd, dst.data() + got, dst.size() - got,
-                                static_cast<off_t>(off + got));
+                                os_offset<::off_t>(off + got));
       if (n < 0) {
         if (errno == EINTR) {
           continue;
@@ -124,7 +125,7 @@ struct posix_file {
     std::size_t put = 0;
     while (put < src.size()) {
       const ssize_t n = ::pwrite(use_fd, src.data() + put, src.size() - put,
-                                 static_cast<off_t>(off + put));
+                                 os_offset<::off_t>(off + put));
       if (n < 0) {
         if (errno == EINTR) {
           continue;

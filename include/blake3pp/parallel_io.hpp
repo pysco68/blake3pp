@@ -105,6 +105,7 @@ template <class Scheduler, class Fill>
 write_report write_file(const std::filesystem::path& path, std::uint64_t size,
                         Fill&& fill, Scheduler&& sched,
                         const file_write_options& opts = {}) {
+  detail::require_file_bytes(size);
   // The machine's width, which is what the automatic depth is one
   // window per, and what the scope is told the generator's parallelism
   // is. A caller whose pool is narrower than the machine states its

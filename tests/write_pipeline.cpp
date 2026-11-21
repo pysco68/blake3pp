@@ -298,6 +298,44 @@ TEST_CASE("a generated file is exactly what the generator described") {
   }
 }
 
+// A size no file can have is refused before the destination is opened:
+// an existing file keeps its contents, rather than being truncated by an
+// open whose preallocation then fails.
+TEST_CASE("a write past the largest file offset leaves the destination alone") {
+  auto sched = blake3pp::get_parallel_scheduler();
+  constexpr std::uint64_t past = std::uint64_t{1} << 63;
+  const temp_path out;
+  blake3pp::write_file(out.path, 4096, fill_from_offset);
+  REQUIRE(size_of(out.path) == 4096);
+  const blake3pp::digest before = hash_of(out.path);
+  const auto refused = [](const std::system_error& e) {
+    return e.code() == std::errc::file_too_large;
+  };
+
+  bool sequential_refused = false;
+  try {
+    blake3pp::write_file(out.path, past, fill_from_offset);
+  } catch (const std::system_error& e) {
+    sequential_refused = refused(e);
+  }
+  CHECK(sequential_refused);
+
+  bool parallel_refused = false;
+  try {
+    blake3pp::write_file(out.path, past, fill_from_offset, sched);
+  } catch (const std::system_error& e) {
+    parallel_refused = refused(e);
+  }
+  CHECK(parallel_refused);
+
+  std::error_code ec;
+  (void)blake3pp::write_file(out.path, past, fill_from_offset, ec);
+  CHECK(ec == std::errc::file_too_large);
+
+  CHECK(size_of(out.path) == 4096);
+  CHECK(hash_of(out.path) == before);
+}
+
 #if defined(_WIN32)
 // NTFS zeroes ahead of every write that lands past the valid data length,
 // so a preallocated file is written sparse for the run and made plain

@@ -18,9 +18,10 @@
 #include "io/fd.hpp"
 #include "io/io_context.hpp"
 #include "io/ladder.hpp"
+#include "io/offset.hpp"
 #include "io/options.hpp"
-#include "io/sync_context.hpp"
 #include "io/posix/file.hpp"
+#include "io/sync_context.hpp"
 
 namespace blake3pp::detail::io_impl {
 
@@ -65,7 +66,7 @@ class pread_source {
   }
 
   void set_size(std::uint64_t bytes) {
-    if (::ftruncate(f_.fd_plain(), static_cast<off_t>(bytes)) != 0) {
+    if (::ftruncate(f_.fd_plain(), os_offset<::off_t>(bytes)) != 0) {
       throw_errno("ftruncate");
     }
   }

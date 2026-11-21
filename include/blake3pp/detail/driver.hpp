@@ -18,6 +18,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <new>
 #include <span>
 #include <string_view>
@@ -34,6 +35,21 @@ namespace blake3pp::detail {
 // than degrading read by read. The backends check their own constant
 // against this one.
 inline constexpr std::size_t direct_alignment = 4096;
+
+// The largest file size and position the library hands the OS: the
+// platforms' offset types (off_t, LONGLONG) are signed 64-bit.
+inline constexpr std::uint64_t max_file_bytes =
+    static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
+
+// Refuses a size no file can have, before anything opens, truncates or
+// preallocates the destination.
+// @throws std::system_error with std::errc::file_too_large.
+inline void require_file_bytes(std::uint64_t bytes) {
+  if (bytes > max_file_bytes) {
+    throw std::system_error(std::make_error_code(std::errc::file_too_large),
+                            "a file size past the largest file offset");
+  }
+}
 
 // steady_clock, absolute: the clock of every transfer stamp the backends
 // take, every counter the pipelines keep, traced or not, and every trace

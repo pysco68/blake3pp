@@ -23,6 +23,7 @@
 #include <system_error>
 #include <utility>
 
+#include "io/offset.hpp"
 #include "io/options.hpp"
 #include "io/transfer.hpp"
 
@@ -185,7 +186,7 @@ struct win_file {
       if (set_end_of_file(how.preallocate_bytes) && want_valid_data) {
         valid_data = ::SetFileValidData(
                          plain.get(),
-                         static_cast<LONGLONG>(how.preallocate_bytes)) != 0;
+                         os_offset<LONGLONG>(how.preallocate_bytes)) != 0;
       }
     }
   }
@@ -285,7 +286,7 @@ struct win_file {
   // rules of its own, and the plain handle has none.
   [[nodiscard]] bool set_end_of_file(std::uint64_t bytes) noexcept {
     LARGE_INTEGER to;
-    to.QuadPart = static_cast<LONGLONG>(bytes);
+    to.QuadPart = os_offset<LONGLONG>(bytes);
     if (::SetFilePointerEx(plain.get(), to, nullptr, FILE_BEGIN) == 0) {
       return false;
     }

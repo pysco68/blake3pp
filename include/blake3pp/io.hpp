@@ -645,6 +645,7 @@ template <class Fill>
   requires std::invocable<Fill&, std::span<std::byte>, std::uint64_t>
 write_report write_file(const std::filesystem::path& path, std::uint64_t size,
                         Fill&& fill, const file_write_options& opts = {}) {
+  detail::require_file_bytes(size);
   return detail::write_sequential(
       path, size,
       [&](const detail::file_writer::buffer& b, std::uint64_t off) {
