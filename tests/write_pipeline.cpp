@@ -832,7 +832,7 @@ TEST_CASE("a sink faster than the generator feeds the diagnosis coherent counter
 }
 
 TEST_CASE("a slow sink feeds the diagnosis coherent counters on the write side") {
-  // One server holding each write for 8 ms against the whole pool
+  // One server holding each write for 2 ms against the whole pool
   // generating. The reading, device-limited, turns on the device's queue
   // share and on the fill's and the device's shares of the wall clock,
   // which load moves; it is asserted in tests/diagnosis.cpp. The run
@@ -840,7 +840,7 @@ TEST_CASE("a slow sink feeds the diagnosis coherent counters on the write side")
   // guarantees.
   auto sched = blake3pp::get_parallel_scheduler();
   constexpr std::size_t win = 64 * 1024;
-  constexpr std::chrono::nanoseconds service{8'000'000};
+  constexpr std::chrono::nanoseconds service{2'000'000};
   const std::uint64_t size = 48 * win;
 
   const auto r =

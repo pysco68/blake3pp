@@ -2955,16 +2955,14 @@ TEST_CASE("a narrow arena feeds the diagnosis coherent counters") {
 
 TEST_CASE("a slow device under a wide arena feeds the diagnosis coherent counters") {
   // The arena is four times the queue and the device serves one window
-  // per 8 ms through a single server. A run on a real clock can assert
+  // per 2 ms through a single server. A run on a real clock can assert
   // what the pipeline decides and what the device model guarantees. The
   // reading, device-limited, turns on the share of the wall clock the
-  // device's queue was occupied, which load takes down: an idle box read
-  // 0.95 against the band of 0.9, and a sanitizer lane under `ctest -j4`
-  // beside a build read less. The reading is asserted in
+  // device's queue was occupied, which load takes down; it is asserted in
   // tests/diagnosis.cpp against hand-built counters of this shape.
   auto sched = blake3pp::get_parallel_scheduler();
   constexpr std::size_t win = 64 * 1024;
-  constexpr std::chrono::nanoseconds service{8'000'000};
+  constexpr std::chrono::nanoseconds service{2'000'000};
   const auto content = pattern(48 * win, 212);
   const blake3pp::detail::pipeline_plan plan{win, 2, 8, 0, false};
 
@@ -3001,10 +2999,12 @@ TEST_CASE("a device faster than the pool feeds the diagnosis coherent counters")
   // copies no byte, and a wide arena so the pool never waits for bytes:
   // the pool spends the run on the compress.
   auto sched = blake3pp::get_parallel_scheduler();
-  constexpr std::size_t win = 4 * 1024 * 1024;
+  // A window that still fans out over the pool at the default budget;
+  // the window count, not its size, is what the counters check.
+  constexpr std::size_t win = 256 * 1024;
   // A kilobyte past a window multiple, so the last window -- the one the
   // hasher takes whole, on the driver's own thread -- is a kilobyte and
-  // not four megabytes of serial tail inside the measurement.
+  // not a whole window of serial tail inside the measurement.
   const auto content = pattern(64 * win + 1024, 213);
   const blake3pp::detail::pipeline_plan plan{win, 4, 6, 0, false};
 
@@ -3045,7 +3045,7 @@ TEST_CASE("a wide arena feeds the diagnosis coherent counters") {
 
   const auto r =
       diagnose_run(sched, content, plan, b3test::suite_pool_threads(),
-                   {.service = std::chrono::nanoseconds{2'000'000}, .knee = 16});
+                   {.service = std::chrono::nanoseconds{500'000}, .knee = 16});
   report("wide arena", r);
 
   // The geometry the plan fixes.
