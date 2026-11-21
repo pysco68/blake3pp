@@ -57,6 +57,38 @@ function(run_sum out_var result_var)
   endif()
 endfunction()
 
+# A refusal, pinned: TOOL run with ARGS (and STDIN when given) must exit
+# with exactly WANT, say something matching EXPECT on stderr, and write
+# nothing to stdout. A crash, a timeout or a refusal for another reason
+# fails it, where "exited nonzero" would have passed. EXPECT names the
+# tool's own wording, not the OS's error strings, which differ between
+# platforms.
+function(expect_refused tool what want expect)
+  cmake_parse_arguments(ER "" "STDIN" "ARGS" ${ARGN})
+  set(args ${ER_ARGS})
+  if(NOT "--threads" IN_LIST args)
+    list(APPEND args --threads ${SMOKE_THREADS})
+  endif()
+  set(input_args "")
+  if(ER_STDIN)
+    set(input_args INPUT_FILE "${ER_STDIN}")
+  endif()
+  execute_process(
+    COMMAND ${EMULATOR} "${tool}" ${args}
+    WORKING_DIRECTORY "${WORK}"
+    ${input_args}
+    OUTPUT_VARIABLE out
+    ERROR_VARIABLE err
+    RESULT_VARIABLE res
+    TIMEOUT 60
+    ENCODING UTF-8)
+  if(NOT res STREQUAL "${want}" OR NOT err MATCHES "${expect}"
+     OR NOT out STREQUAL "")
+    message(FATAL_ERROR "${what}: exit '${res}', want ${want} and stderr "
+            "matching '${expect}'; stderr: ${err}; stdout: ${out}")
+  endif()
+endfunction()
+
 # blake3ppgen under the emulator, at SMOKE_THREADS workers unless ARGS names
 # its own --threads (or asks for --help). The other arguments are the
 # execute_process() options the cases use, passed through; a macro, so the
@@ -822,10 +854,8 @@ elseif(CASE STREQUAL "sum_errors")
   # The failure paths: a missing input, a --check list with comments,
   # a malformed line and a missing file, a missing list, and the one
   # usage error (key and data both on stdin).
-  run_sum(out res ARGS missing.bin)
-  if(res EQUAL 0)
-    message(FATAL_ERROR "a missing input did not fail")
-  endif()
+  expect_refused("${SUM}" "a missing input" 1 "blake3ppsum: missing.bin: "
+    ARGS missing.bin)
   file(WRITE "${WORK}/f" "hello blake3pp")
   run_sum(sums res ARGS f)
   if(NOT res EQUAL 0)
@@ -834,17 +864,14 @@ elseif(CASE STREQUAL "sum_errors")
   string(REPEAT "0" 64 zeros)
   file(WRITE "${WORK}/list" "# a comment\n\n${sums}abc f\n${zeros}  nofile\n")
   run_sum(out res ARGS --check list)
-  if(res EQUAL 0 OR NOT out MATCHES "f: OK" OR NOT out MATCHES "FAILED open or read")
+  if(NOT res EQUAL 1 OR NOT out MATCHES "f: OK" OR NOT out MATCHES "FAILED open or read")
     message(FATAL_ERROR "--check did not report the bad lines (rc=${res}): ${out}")
   endif()
-  run_sum(out res ARGS --check nolist)
-  if(res EQUAL 0)
-    message(FATAL_ERROR "--check of a missing list did not fail")
-  endif()
-  run_sum(out res ARGS --keyed - - STDIN "${WORK}/f")
-  if(res EQUAL 0)
-    message(FATAL_ERROR "key and data both on stdin was accepted")
-  endif()
+  expect_refused("${SUM}" "--check of a missing list" 1
+    "blake3ppsum: nolist: cannot open" ARGS --check nolist)
+  expect_refused("${SUM}" "key and data both on stdin" 2
+    "with the key on stdin, data must come from files"
+    ARGS --keyed - - STDIN "${WORK}/f")
 
 elseif(CASE STREQUAL "key_forms")
   # A 32-byte raw key equals its 64-hex spelling; the key may come from
@@ -897,33 +924,37 @@ elseif(CASE STREQUAL "gen_errors")
   if(NOT r1 EQUAL 0 OR NOT r2 EQUAL 0 OR NOT a STREQUAL b)
     message(FATAL_ERROR "--length 1K is not 1024 bytes")
   endif()
-  foreach(bad "--length;12X" "--length;abc" "--seek;inf"
-              "--seed-file;${WORK}/nope" "--output;${WORK}/no/such/dir/out")
-    run_gen(ARGS --seed s --length 16 ${bad}
-    OUTPUT_QUIET ERROR_QUIET RESULT_VARIABLE r)
-    if(r EQUAL 0)
-      message(FATAL_ERROR "gen accepted '${bad}'")
-    endif()
-  endforeach()
-  # A negative size, a size whose suffix multiplication overflows 64 bits
-  # and a --window whose byte count overflows size_t fail before any
-  # output. The timeout bounds a run that takes -1 as 2^64-1 bytes; a
-  # timed-out run leaves a message in r, not an exit code.
-  foreach(bad "--length;-1" "--length;16777216T" "--seek;-5"
-              "--length;16;--output;${WORK}/window.bin;--window;17592186044416")
-    run_gen(ARGS --seed s ${bad}
-      OUTPUT_QUIET ERROR_QUIET RESULT_VARIABLE r TIMEOUT 60)
-    if(NOT r MATCHES "^[1-9][0-9]*$")
-      message(FATAL_ERROR "gen did not reject '${bad}': ${r}")
-    endif()
-  endforeach()
+  # Each refused for its own reason, and before any output: the tool's
+  # usage errors exit 2, CLI11's validators 105, and an output that cannot
+  # be opened 1. A negative size is refused rather than taken as 2^64-1
+  # bytes, and a suffix whose multiplication overflows 64 bits, or a
+  # --window whose byte count overflows size_t, is refused too.
+  expect_refused("${GEN}" "a bad size suffix" 2 "size: unknown unit suffix"
+    ARGS --seed s --length 12X)
+  expect_refused("${GEN}" "a size that is not a number" 2 "size: malformed size"
+    ARGS --seed s --length abc)
+  expect_refused("${GEN}" "an infinite --seek" 2 "--seek: must be finite"
+    ARGS --seed s --length 16 --seek inf)
+  expect_refused("${GEN}" "a missing seed file" 2 "blake3ppgen: .*nope"
+    ARGS --seed-file "${WORK}/nope" --length 16)
+  expect_refused("${GEN}" "an unwritable --output" 1
+    "blake3ppgen: (open|CreateFileW): "
+    ARGS --seed s --length 16 --output "${WORK}/no/such/dir/out")
+  expect_refused("${GEN}" "a negative size" 2 "size: malformed size"
+    ARGS --seed s --length -1)
+  expect_refused("${GEN}" "a size past 64 bits" 2 "size: too large"
+    ARGS --seed s --length 16777216T)
+  expect_refused("${GEN}" "a negative --seek" 2 "size: malformed size"
+    ARGS --seed s --seek -5)
+  expect_refused("${GEN}" "a --window past size_t" 105
+    "--window: must be a positive number of MiB"
+    ARGS --seed s --length 16 --output "${WORK}/window.bin"
+         --window 17592186044416)
   # --window counts MiB from 1: 0 is refused by the option's validator,
   # not taken as the default.
-  run_gen(ARGS --seed s --length 16 --output ${WORK}/w0.bin --window 0
-    OUTPUT_QUIET ERROR_VARIABLE err RESULT_VARIABLE r)
-  if(r EQUAL 0 OR NOT err MATCHES "--window")
-    message(FATAL_ERROR "gen --window 0 was accepted: exit ${r}: ${err}")
-  endif()
+  expect_refused("${GEN}" "--window 0" 105
+    "--window: must be a positive number of MiB"
+    ARGS --seed s --length 16 --output "${WORK}/w0.bin" --window 0)
 
 elseif(CASE STREQUAL "engines")
   # The engine introspection, end to end. --version prints the list the
