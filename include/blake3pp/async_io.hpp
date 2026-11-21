@@ -911,12 +911,11 @@ class update_files_op final : public pipeline_node {
       return;
     }
     for (slot& s : std::span{slots_.get(), width_}) {
-      if (s.reported) {
-        s.op.reset();
-        s.h.reset();
-        s.reported = false;
+      if (s.state == slot_state::reported) {
+        recycle(s);
       }
-      if (!s.op && !stop_.stop_requested() && next_ < paths_.size()) {
+      if (s.state == slot_state::free && !stop_.stop_requested() &&
+          next_ < paths_.size()) {
         start_slot(s, next_++);
       }
     }
@@ -1017,11 +1016,16 @@ class update_files_op final : public pipeline_node {
     }
   }
 
+  // A slot is free (h and op disengaged), running a file, or reported:
+  // its file's outcome went to the callback from inside the child's own
+  // completion, so the child cannot be destroyed there, and the next
+  // round recycles the slot.
+  enum class slot_state : std::uint8_t { free, running, reported };
   struct slot {
     std::size_t index = 0;
     std::optional<hasher> h;
     std::optional<child_op> op;
-    bool reported = false;
+    slot_state state = slot_state::free;
   };
 
   // Builds the child in place: an operation state is immovable, so the
@@ -1045,19 +1049,26 @@ class update_files_op final : public pipeline_node {
       s.op.emplace(child_connect{this, &s});
     } catch (...) {
       // The file never started: its outcome is the exception, and the
-      // slot is free again.
-      s.h.reset();
-      s.op.reset();
+      // slot stays free.
+      recycle(s);
       done_(index, spare_, file_outcome{.exception = std::current_exception()});
       ++reported_;
       return;
     }
+    s.state = slot_state::running;
     blake3pp::ex::start(*s.op);
+  }
+
+  // Back to free: the child first, then the hasher it streamed into.
+  static void recycle(slot& s) noexcept {
+    s.op.reset();
+    s.h.reset();
+    s.state = slot_state::free;
   }
 
   void child_done(slot& s, file_outcome o) noexcept {
     done_(s.index, *s.h, o);
-    s.reported = true;
+    s.state = slot_state::reported;
     ++reported_;
     // The slot is refilled in this node's next round, and the loop may
     // be about to park with nothing owed: the nudge is what brings that
