@@ -11,7 +11,6 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <cctype>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
@@ -38,11 +37,18 @@
 #include <CLI/CLI.hpp>
 #include <blake3pp/blake3pp.hpp>
 
+#include "checksum_format.hpp"
 #include "diagnosis_report.hpp"
 #include "tool_common.hpp"
 #include "trace_json.hpp"
 
 namespace {
+
+using b3cli::check_line;
+using b3cli::escape_name;
+using b3cli::line_name;
+using b3cli::list_entry;
+using b3cli::parse_check_line;
 
 using b3tool::print;
 using b3tool::println;
@@ -182,31 +188,6 @@ struct result {
   std::string hex;
   std::string error;
 };
-
-// A name as a digest line writes it, in the GNU sha256sum and b3sum form:
-// a name holding a backslash, a newline or a carriage return has them
-// written as "\\", "\n" and "\r", and the line starts with a backslash
-// (prefix). Any other name is written unchanged with an empty prefix.
-struct line_name {
-  std::string_view prefix;
-  std::string text;
-};
-
-line_name escape_name(std::string_view name) {
-  if (name.find_first_of("\\\n\r") == std::string_view::npos) {
-    return {"", std::string{name}};
-  }
-  line_name out{"\\", {}};
-  for (const char c : name) {
-    switch (c) {
-      case '\\': out.text += "\\\\"; break;
-      case '\n': out.text += "\\n"; break;
-      case '\r': out.text += "\\r"; break;
-      default: out.text += c; break;
-    }
-  }
-  return out;
-}
 
 // Whether a name converts to a std::filesystem::path. On Windows the
 // conversion decodes the name in the process code page, UTF-8 under the
@@ -608,66 +589,6 @@ void report_read_diagnosis(const blake3pp::diagnosis& r, unsigned threads,
   }
 }
 
-// One checksum line in the GNU sha256sum and b3sum format: an optional
-// leading backslash, the hex digest (all hex digits, even length), one
-// space, then a space (text mode) or '*' (binary mode), then the name to
-// the end of the line. On a line with the leading backslash the name is
-// unescaped: "\\" is a backslash, "\n" a newline and "\r" a carriage
-// return; any other escape is malformed. Nothing when the line is not in
-// this format.
-struct check_line {
-  std::string hex;  // lowercase
-  std::string name;
-};
-
-std::optional<check_line> parse_check_line(std::string_view sv) {
-  const bool escaped = sv.starts_with('\\');
-  if (escaped) {
-    sv.remove_prefix(1);
-  }
-  const std::size_t hex_end = sv.find(' ');
-  if (hex_end == std::string_view::npos) {
-    return std::nullopt;
-  }
-  const std::string_view hex = sv.substr(0, hex_end);
-  if (hex.size() < 2 || hex.size() % 2 != 0 ||
-      !std::all_of(hex.begin(), hex.end(), [](char c) {
-        return std::isxdigit(static_cast<unsigned char>(c)) != 0;
-      })) {
-    return std::nullopt;
-  }
-  std::string_view rest = sv.substr(hex_end + 1);
-  if (rest.size() < 2 || (rest.front() != ' ' && rest.front() != '*')) {
-    return std::nullopt;
-  }
-  rest.remove_prefix(1);
-  check_line out;
-  out.hex.reserve(hex.size());
-  for (const char c : hex) {
-    out.hex += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  }
-  if (!escaped) {
-    out.name = rest;
-    return out;
-  }
-  for (std::size_t i = 0; i < rest.size(); ++i) {
-    if (rest[i] != '\\') {
-      out.name += rest[i];
-      continue;
-    }
-    if (++i == rest.size()) {
-      return std::nullopt;
-    }
-    switch (rest[i]) {
-      case '\\': out.name += '\\'; break;
-      case 'n': out.name += '\n'; break;
-      case 'r': out.name += '\r'; break;
-      default: return std::nullopt;
-    }
-  }
-  return out;
-}
-
 // Verifies the checksum lines of one list (see parse_check_line) of any
 // digest length. Empty lines and lines starting with '#' are skipped, and
 // one trailing carriage return is dropped from every line.
@@ -683,14 +604,11 @@ void run_check(engine& eng, std::istream& in, std::string_view list_name,
   std::vector<std::string> expected;
   std::string line;
   for (std::uint64_t line_no = 1; std::getline(in, line); ++line_no) {
-    std::string_view sv{line};
-    if (sv.ends_with('\r')) {
-      sv.remove_suffix(1);
-    }
-    if (sv.empty() || sv.starts_with('#')) {
+    const std::optional<std::string_view> entry = list_entry(line);
+    if (!entry) {
       continue;
     }
-    std::optional<check_line> parsed = parse_check_line(sv);
+    std::optional<check_line> parsed = parse_check_line(*entry);
     if (!parsed) {
       println(stderr, "blake3ppsum: {}:{}: malformed line", list_name, line_no);
       counts.malformed++;
