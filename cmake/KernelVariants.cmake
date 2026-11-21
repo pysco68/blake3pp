@@ -163,21 +163,18 @@ function(_blake3pp_expand_flags pattern vlen out)
 endfunction()
 
 function(_blake3pp_register_aarch64_kernels)
-  # NEON is baseline on AArch64, except under pure cl.exe, which is
-  # scalar-only BY VERDICT, not by inability. The full story: xsimd 14.3
-  # compiles on
-  # MSVC-arm64 and validates byte-identical, but cl's optimizer
-  # size-budget bailout (C4883, silent, off by default) emitted
-  # /Od-class code: <0.005 GiB/s on Cobalt 100, ~100x BELOW scalar,
-  # with auto-dispatch preferring it. The fix exists and was verified
-  # (/d2OptimizeHugeFunctions: 2.24M -> 29.4k instructions, 14.8MB ->
-  # 194KB object), but the economics killed it: 15-20 MINUTES of
-  # compile for this one TU (OOM-ing 16GB runners at the default /Ob3,
-  # C1002) versus clang-cl producing a faster kernel (1.29 GiB/s) in
-  # seconds. Anyone wanting fast hashing on arm64 Windows should use
-  # the clang-cl build; the cl build ships correct scalar (0.52).
-  # If cl's optimizer economics improve, the recipe that worked is:
-  # ARCH_FLAGS /d2OptimizeHugeFunctions /we4883 /Ob2.
+  # NEON is baseline on AArch64. Under pure cl.exe the build is scalar:
+  # xsimd 14.3 compiles on MSVC-arm64 and validates byte-identical, but
+  # cl's optimizer gives up on the kernel's size (C4883, silent, off by
+  # default) and emits /Od-class code, under 0.005 GiB/s on Cobalt 100,
+  # about 100x below scalar, which auto-dispatch would prefer.
+  # /d2OptimizeHugeFunctions fixes the code (2.24M -> 29.4k instructions,
+  # 14.8 MB -> 194 KB object) at 15-20 minutes of compile for this one TU,
+  # and runs 16 GB runners out of memory at the default /Ob3 (C1002);
+  # clang-cl builds a faster kernel (1.29 GiB/s) in seconds. Fast hashing
+  # on arm64 Windows is the clang-cl build; the cl build ships correct
+  # scalar (0.52 GiB/s). The flags that work, should cl's compile cost
+  # come down: ARCH_FLAGS /d2OptimizeHugeFunctions /we4883 /Ob2.
   if(NOT (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC" AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC"))
     blake3pp_add_kernel(neon)
   endif()

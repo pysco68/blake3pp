@@ -39,10 +39,10 @@ BLAKE3PP_ARCH(simd128, "simd128", 180)
 // when the runtime vector length EQUALS the compiled one (GCC/Arm
 // document exact-match only), so each VL is its own variant and at most
 // one of each SVE generation is ever available on a given machine. The
-// sve2_* variants additionally use SVE2's XAR fused xor-rotate: a
-// measured +19% over neon on Neoverse V2, entirely from XAR, which is
-// why sve2_128 outranks neon while sve128 (same width, no XAR,
-// measured parity) sits below it. sve128 / sve2_256 /
+// sve2_* variants additionally use SVE2's XAR fused xor-rotate: +19%
+// over the NEON kernel on Neoverse V2 (1.89 against 1.59 GiB/s), all of
+// it from XAR, which is why sve2_128 outranks neon while sve128 (same
+// width, no XAR, measured parity) sits below it. sve128 / sve2_256 /
 // sve2_512 match no shipping silicon and are compiled only when
 // BLAKE3PP_SVE_ALL_VARIANTS=ON (emulators make them runnable anyway).
 /// AArch64 SVE at a vector length of exactly 128 bits (opt-in build).

@@ -8,9 +8,9 @@
 //    when present.
 //  * Kernels >= 6.4 have hwprobe: IMA_EXT_0's V bit is the kernel
 //    saying "real ratified RVV 1.0, state save/restore enabled"; only
-//    then is it safe to execute vector CSR reads unguarded. The
-//    vendor-kernel LIE detector lives here too: T-Head SDK kernels set
-//    the HWCAP 'V' bit for draft 0.7.1, so HWCAP-V with hwprobe
+//    then is it safe to execute vector CSR reads unguarded. It also
+//    catches a vendor kernel misreporting the draft: T-Head SDK kernels
+//    set the HWCAP 'V' bit for draft 0.7.1, so HWCAP-V with hwprobe
 //    explicitly NOT reporting V is a contradiction; corroborated by
 //    mvendorid == 0x5b7 (T-Head), that is a 0.7.1 machine. mvendorid
 //    alone would NOT do: T-Head also ships real RVV 1.0 cores (C908 in
@@ -352,9 +352,9 @@ const vec_state& base_probe() noexcept {
       } else if (hwcap_v &&
                  hwprobe_one(RISCV_HWPROBE_KEY_MVENDORID, &vendor) == 0 &&
                  vendor == BLAKE3PP_MVENDORID_THEAD) {
-        // Rung 2: HWCAP says V, hwprobe says no V, the core is T-Head.
-        // That is the vendor-kernel 0.7.1 lie, caught in the act. Pure
-        // syscall evidence, so it stays in default detection.
+        // Rung 2: HWCAP says V, hwprobe says no V, the core is T-Head:
+        // a vendor kernel reporting draft 0.7.1 as V. Pure syscall
+        // evidence, so it stays in default detection.
         st.xthead = true;
       } else if (!hwcap_v &&
                  hwprobe_one(RISCV_HWPROBE_KEY_MVENDORID, &vendor) == 0 &&
