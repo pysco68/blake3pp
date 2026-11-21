@@ -578,40 +578,51 @@ int run_null_source(double gib, const bench_settings& s) {
   auto engine = engine_threads(threads);
   auto sched = engine.scheduler();
   b3tool::cooldown cooldown(s.cooldown_s, /*skip_first=*/true);
-  double best = 1e30;
-  double last = 0.0;  // the rep the trace and the counters describe
   blake3pp::digest got{};
   kernel_deltas kernel;
-  for (int r = 0; r < s.reps; ++r) {
-    cooldown();
-    if (trace) {
-      trace->clear();
-    }
-    const kernel_counters kernel_before = read_kernel_counters();
-    null_driver drv({.async = true,
-                     .offload_submit = opts.offload_submit,
-                     .ioring = opts.ioring},
+  // Per rep, outside the clock: a fresh driver, file and hasher, the
+  // trace emptied and the counters read; timed, the pipeline and the
+  // finalize.
+  kernel_counters kernel_before;
+  std::optional<null_driver> drv;
+  std::optional<null_driver::file> nf;
+  std::optional<blake3pp::hasher> h;
+  const b3bench::rep_times t = b3bench::cold_rep_times(
+      s.reps, /*cold=*/false,
+      [&] {
+        blake3pp::detail::run_window_pipeline<blake3pp::default_stack_budget>(
+            *h, *drv, *nf, sched, plan, {}, io_opts.trace);
+        got = h->finalize();
+      },
+      [&] {
+        cooldown();
+        if (trace) {
+          trace->clear();
+        }
+        kernel_before = read_kernel_counters();
+        drv.emplace(blake3pp::detail::io_driver_options{
+                        .async = true,
+                        .offload_submit = opts.offload_submit,
+                        .ioring = opts.ioring},
                     plan.reads_in_flight, total, null_filler,
                     plan.window_bytes * plan.windows, dev);
-    null_driver::file nf(drv);
-    blake3pp::hasher h;
-    const auto t0 = std::chrono::steady_clock::now();
-    blake3pp::detail::run_window_pipeline<blake3pp::default_stack_budget>(
-        h, drv, nf, sched, plan, {}, io_opts.trace);
-    got = h.finalize();
-    const auto t1 = std::chrono::steady_clock::now();
-    kernel = kernel_delta(kernel_before, read_kernel_counters());
-    last = std::chrono::duration<double>(t1 - t0).count();
-    best = std::min(best, last);
-  }
+        nf.emplace(*drv);
+        h.emplace();
+      },
+      [&] {
+        kernel = kernel_delta(kernel_before, read_kernel_counters());
+        h.reset();
+        nf.reset();
+        drv.reset();
+      });
   println(stdout, "{:<10} {}   ({}...)  [{}]", "null",
-          b3tool::rate(total, best),
+          b3tool::rate(total, t.best),
           got.to_hex().substr(0, 16),
           got == want ? "digest matches the in-memory hash"
                       : "DIGEST MISMATCH");
   if (trace) {
     print_trace_summary(*trace, threads, 0.0,
-                        b3tool::gib_per_s(total, last), &kernel);
+                        b3tool::gib_per_s(total, t.last), &kernel);
     const std::string file = trace_file_name(s.trace_path, "null", false);
     if (b3tool::write_chrome_trace(file, *trace, "blake3pp_bench_file null",
                            threads)) {
@@ -659,37 +670,44 @@ int run_null_sink(double gib, const bench_settings& s) {
   auto engine = engine_threads(threads);
   auto sched = engine.scheduler();
   b3tool::cooldown cooldown(s.cooldown_s, /*skip_first=*/true);
-  double best = 1e30;
-  for (int r = 0; r < s.reps; ++r) {
-    cooldown();
-    // Size the pool exactly as the write scope will ask for it, so its
-    // reserve() is a no-op and no first-touch page fault lands inside
-    // the clock.
-    const unsigned windows = static_cast<unsigned>(std::min<std::uint64_t>(
-        blake3pp::detail::ceil_div(total, win), start_depth));
-    null_driver drv({.async = true,
-                     .offload_submit = opts.offload_submit,
-                     .ioring = opts.ioring},
+  // Size the pool exactly as the write scope will ask for it, so its
+  // reserve() is a no-op and no first-touch page fault lands inside the
+  // clock. Per rep, outside the clock: a fresh driver and file; timed,
+  // the write pipeline.
+  const unsigned windows = static_cast<unsigned>(std::min<std::uint64_t>(
+      blake3pp::detail::ceil_div(total, win), start_depth));
+  std::optional<null_driver> drv;
+  std::optional<null_driver::file> nf;
+  const b3bench::rep_times t = b3bench::cold_rep_times(
+      s.reps, /*cold=*/false,
+      [&] {
+        blake3pp::detail::run_write_pipeline(
+            *drv, *nf, sched,
+            [&stream](std::span<std::byte> out, std::uint64_t off) noexcept {
+              blake3pp::output_reader rd = stream;
+              rd.seek(off);
+              blake3pp::fill(rd, out);
+            },
+            total,
+            {.window_bytes = opts.window_bytes,
+             .queue_depth = start_depth,
+             .trace = &sink_trace,
+             .generator_threads = threads});
+      },
+      [&] {
+        cooldown();
+        drv.emplace(blake3pp::detail::io_driver_options{
+                        .async = true,
+                        .offload_submit = opts.offload_submit,
+                        .ioring = opts.ioring},
                     windows, total, null_filler, win * windows, dev);
-    null_driver::file nf(drv);
-    const auto t0 = std::chrono::steady_clock::now();
-    blake3pp::detail::run_write_pipeline(
-        drv, nf, sched,
-        [&stream](std::span<std::byte> out, std::uint64_t off) noexcept {
-          blake3pp::output_reader rd = stream;
-          rd.seek(off);
-          blake3pp::fill(rd, out);
-        },
-        total,
-        {.window_bytes = opts.window_bytes,
-         .queue_depth = start_depth,
-         .trace = &sink_trace,
-         .generator_threads = threads});
-    const auto t1 = std::chrono::steady_clock::now();
-    best = std::min(best, std::chrono::duration<double>(t1 - t0).count());
-  }
-  println(stdout, "{:<10} {}", "null sink",
-          b3tool::rate(total, best));
+        nf.emplace(*drv);
+      },
+      [&] {
+        nf.reset();
+        drv.reset();
+      });
+  println(stdout, "{:<10} {}", "null sink", b3tool::rate(total, t.best));
   {
     const auto& d = sink_trace.driver();
     println(stdout,
