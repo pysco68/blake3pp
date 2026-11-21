@@ -188,14 +188,12 @@ class window_planner {
     return plan_mid(g.bytes, p);
   }
 
-  // What a window a stream ended early has to be for its bytes to reach
-  // the tree at all, checked in every build.
-  //
-  // A run that is not a whole number of aligned parts yields nodes
-  // claiming ranges that are not nodes of the tree: the sizes still sum
-  // to the message, the reducer's own disjointness check still passes,
-  // and the digest is simply wrong. Nothing downstream can catch it, so
-  // it is caught here.
+  // Checks, in every build, that a window a stream ended early
+  // decomposes into aligned nodes of the tree. A run that is not a whole
+  // number of aligned parts yields nodes claiming ranges that are not
+  // nodes of the tree: the sizes still sum to the message, the reducer's
+  // disjointness check still passes, and the digest is wrong. Nothing
+  // downstream can catch it.
   // @throws std::logic_error if the driver flushed a window the grid
   //         cannot decompose.
   void check_streamed_window(const window_geometry& g,
