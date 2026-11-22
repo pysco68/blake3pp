@@ -32,6 +32,15 @@ unencoded instead of hex, for one input. `--seek N` starts the output at
 byte N of BLAKE3's extended output, so `--seek N --length L` prints
 bytes N to N+L-1. These take the meanings b3sum gives them.
 
+`-v` reports on stderr the settings the run took effect with: the
+kernel the hasher selected and the threads, then for one input the path
+it took (pipelined, sequential or a stream), the read rung it engaged
+and the plan: the window, the read depth the plan asked for (a
+synchronous rung serves it one read at a time) and the windows. For
+several inputs it reports the context their batches shared; the read
+rung is each file's own there and is not reported. `--diag` says what
+limited a run; `-v` says what it ran with.
+
 `--files-from FILE` hashes the files FILE names, one per line, and
 `--files0-from FILE` those it names in records ended by a NUL, as
 `find -print0` writes them; `-` reads the list from standard input. A
@@ -128,6 +137,9 @@ OPTIONS:
                               PATH (open in ui.perfetto.dev)
           --trace-agents Needs: --trace
                               with --trace: also record each pool agent's part of every window
+  -v,     --verbose           report on stderr the settings the run took effect with: the
+                              kernel, the threads, and for one input its path, read rung and
+                              plan
           --diag              report on stderr which side limited the run (the hash, the
                               device, or the window arena between them); one FILE or '-', on
                               the pipelined path
@@ -217,7 +229,8 @@ OPTIONS:
                               with --output: write buffers in flight (default: one per
                               generator thread with --length and more than one thread,
                               otherwise 2; the writer clamps it to its range)
-  -v,     --verbose           report the engaged write backend on stderr
+  -v,     --verbose           report on stderr the kernel, the threads and the engaged write
+                              backend
           --threads UINT:THREADS [<cores>]
                               generator threads (1 = sequential; default: all)
 ```

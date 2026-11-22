@@ -759,6 +759,48 @@ elseif(CASE STREQUAL "file_lists")
   expect_refused("${SUM}" "--files-from with --check" 2 "excludes"
     ARGS --files-from list --check)
 
+elseif(CASE STREQUAL "verbose_settings")
+  # -v reports on stderr the kernel and the threads, then for one input
+  # its path, read rung and plan, for a stream its geometry, and for
+  # several the context their batches shared; stdout is what it is
+  # without -v. The rung's name is the platform's and may carry a reason
+  # in brackets, so the line is matched from the geometry that follows.
+  set(chunk "0123456789abcdef")
+  string(REPEAT "${chunk}" 65536 mib)
+  file(WRITE "${WORK}/big" "${mib}${mib}")
+  file(WRITE "${WORK}/a" "a\n")
+  run_sum(quiet r0 ARGS big)
+  foreach(threads 4 1)
+    if(threads EQUAL 4)
+      set(path "pipelined, .+, [^,\n]+ windows, planned read depth [0-9]+, [0-9]+ windows? planned")
+      set(many "batched over one context: [0-9]+ windows of [^,\n]+ \\([^)]+\\), read depth [0-9]+ per file; the read rung is each file's own and is not reported")
+      set(stream "-: stream, [^,\n]+ windows, [0-9]+ of them")
+    else()
+      set(path "sequential, .+, [^,\n]+ windows, planned read depth [0-9]+\r?\n")
+      set(many "files hashed one at a time")
+      set(stream "-: read on this thread")
+    endif()
+    run_sum(out r ERR_VAR err ARGS --threads ${threads} -v big)
+    if(NOT r EQUAL 0 OR NOT out STREQUAL quiet
+       OR NOT err MATCHES "kernel [a-z0-9_]+ \\(--arch auto\\), ${threads} threads?"
+       OR NOT err MATCHES "big: ${path}")
+      message(FATAL_ERROR "-v, one file (--threads ${threads}): ${err}")
+    endif()
+    run_sum(out r ERR_VAR err ARGS --threads ${threads} -v STDIN "${WORK}/big")
+    if(NOT r EQUAL 0 OR NOT err MATCHES "${stream}")
+      message(FATAL_ERROR "-v, stdin (--threads ${threads}): ${err}")
+    endif()
+    run_sum(out r ERR_VAR err ARGS --threads ${threads} -v big a)
+    if(NOT r EQUAL 0 OR NOT err MATCHES "${many}")
+      message(FATAL_ERROR "-v, two files (--threads ${threads}): ${err}")
+    endif()
+  endforeach()
+  run_gen(ARGS --seed s --length 16 -v OUTPUT_QUIET ERROR_VARIABLE err
+    RESULT_VARIABLE r)
+  if(NOT r EQUAL 0 OR NOT err MATCHES "blake3ppgen: kernel [a-z0-9_]+, ${SMOKE_THREADS} threads")
+    message(FATAL_ERROR "blake3ppgen -v: ${err}")
+  endif()
+
 elseif(CASE STREQUAL "utf8_names")
   # A name no single-byte code page holds (Greek, Latin-1, CJK), given on
   # the command line, opens and comes back in the digest line as its

@@ -323,7 +323,7 @@ int run_main(int argc, char** argv) {
   app.add_flag("--diag", diag, "report on stderr which side limited the run (the generator or the device); needs --output and --length on the pipelined path")->needs(output_opt);
   app.add_option("--window", window_bytes, "with --output: write buffer size in MiB (default: 8 MiB with --threads 1; otherwise 4 MiB with --length, or without it 4 MiB per generator thread up to 64 MiB)")->transform(b3tool::mib_to_bytes)->needs(output_opt);
   app.add_option("--qd", qd, "with --output: write buffers in flight (default: one per generator thread with --length and more than one thread, otherwise 2; the writer clamps it to its range)")->needs(output_opt);
-  app.add_flag("-v,--verbose", verbose, "report the engaged write backend on stderr");
+  app.add_flag("-v,--verbose", verbose, "report on stderr the kernel, the threads and the engaged write backend");
   app.add_option("--threads", threads, "generator threads (1 = sequential; default: all)")->check(b3tool::at_least_one_thread)->default_str(b3tool::threads_default_str());
   // CLI11 exits with a code of its own per error type; a wrong invocation
   // exits exit_usage like every other, and --help and --version exit 0.
@@ -402,6 +402,11 @@ int run_main(int argc, char** argv) {
     }
   };
 
+  if (verbose) {
+    println(stderr, "blake3ppgen: kernel {}, {} thread{}",
+            blake3pp::to_string(h.selected_arch()), threads,
+            threads == 1 ? "" : "s");
+  }
   if (!verify.empty()) {
     return verify_file(verify, length, seek, parallel_buffer, fill);
   }

@@ -128,6 +128,7 @@ struct options {
   std::string trace_path;      // --trace: Chrome trace JSON out
   bool trace_agents = false;   // --trace-agents
   bool diag = false;           // --diag: what limited the run
+  bool verbose = false;        // -v: the settings the run took effect with
   std::vector<std::string> files;
 };
 
@@ -363,6 +364,11 @@ class engine {
     return wall_;
   }
   [[nodiscard]] bool pipelined() const noexcept { return pipelined_; }
+  // The context the batches shared, or nothing when no batch ran.
+  [[nodiscard]] const blake3pp::async::io_context* batch_context()
+      const noexcept {
+    return ctx_ ? &*ctx_ : nullptr;
+  }
   // What the last stdin run did, for the geometry --diag reads its
   // figures against. Zeroed unless a stream was hashed.
   [[nodiscard]] const blake3pp::stream_report& stream() const noexcept {
@@ -910,6 +916,66 @@ bool run_list(engine& eng, b3cli::input_file& in, std::string_view list_name,
   return !flush() || failed;
 }
 
+// -v: the settings the run took effect with, on stderr. First the kernel
+// the hasher selected and the pool. Then, for one input, the path it took,
+// the read rung it engaged (from the run's driver_stats, in `stats`) and
+// the plan it read through (probe_file_io: the window, the read depth the
+// plan asked for, which a synchronous rung serves one at a time, and the
+// windows), or a stream's own geometry; for several inputs, the context
+// their batches shared. A batch's read rung is each file's own and is not
+// reported.
+void report_settings(const engine& eng, const options& o,
+                     const blake3pp::trace_buffer* stats, bool single) {
+  println(stderr, "blake3ppsum: kernel {} (--arch {}), {} thread{}",
+          blake3pp::to_string(blake3pp::make_hasher(o.io).selected_arch()),
+          blake3pp::to_string(o.io.a), o.threads, o.threads == 1 ? "" : "s");
+  if (single) {
+    const std::string& name = o.files.front();
+    if (name == "-") {
+      if (eng.pipelined()) {
+        println(stderr, "blake3ppsum: -: stream, {} windows, {} of them",
+                b3tool::bytes_label(eng.stream().window_bytes),
+                eng.stream().windows_planned);
+      } else {
+        println(stderr, "blake3ppsum: -: read on this thread");
+      }
+      return;
+    }
+    std::error_code ec;
+    const blake3pp::file_io_probe plan =
+        blake3pp::probe_file_io(name, ec, o.io);
+    if (ec) {
+      return;
+    }
+    const std::string_view rung =
+        stats != nullptr ? blake3pp::read_backend(stats->driver())
+                         : std::string_view{};
+    println(stderr, "blake3ppsum: {}: {}, {}, {} windows, planned read depth {}{}",
+            name, eng.pipelined() ? "pipelined" : "sequential",
+            rung.empty() ? std::string_view{"read rung not recorded"} : rung,
+            b3tool::bytes_label(plan.window_bytes), plan.reads_in_flight,
+            eng.pipelined()
+                ? std::format(", {} window{} planned", plan.windows,
+                              plan.windows == 1 ? "" : "s")
+                : std::string{});
+    return;
+  }
+  const blake3pp::async::io_context* ctx = eng.batch_context();
+  if (ctx == nullptr) {
+    println(stderr, "blake3ppsum: files hashed one at a time");
+    return;
+  }
+  const std::size_t window =
+      blake3pp::detail::rounded_window_bytes(ctx->options().window_bytes);
+  println(stderr,
+          "blake3ppsum: batched over one context: {} windows of {} ({}), "
+          "read depth {} per file; the read rung is each file's own and is "
+          "not reported",
+          ctx->windows(), b3tool::bytes_label(window),
+          b3tool::bytes_label(window * ctx->windows()),
+          blake3pp::detail::clamp_queue_depth(ctx->options().queue_depth));
+}
+
 // --raw: the one input's output bytes, unencoded. True when it failed;
 // a failed write to stdout is left to main() to report.
 bool run_raw(engine& eng, const std::string& file, std::size_t out_len) {
@@ -984,6 +1050,7 @@ int run_main(int argc, char** argv) {
   app.add_flag("--no-ioring", no_ioring, "Windows: read through the completion port instead of the I/O ring");
   auto* trace_opt = app.add_option("--trace", o.trace_path, "record per-window timing and write it as Chrome trace JSON to PATH (open in ui.perfetto.dev)");
   app.add_flag("--trace-agents", o.trace_agents, "with --trace: also record each pool agent's part of every window")->needs(trace_opt);
+  app.add_flag("-v,--verbose", o.verbose, "report on stderr the settings the run took effect with: the kernel, the threads, and for one input its path, read rung and plan");
   app.add_flag("--diag", o.diag, "report on stderr which side limited the run (the hash, the device, or the window arena between them); one FILE or '-', on the pipelined path");
   app.add_option("files", o.files, "files to hash (or checksum lists)");
 
@@ -1069,7 +1136,10 @@ int run_main(int argc, char** argv) {
     // driver_stats, which a buffer with an empty window span still
     // collects, at a few clock reads per window and two per agent and no
     // allocation.
-    if (o.diag && o.trace_path.empty()) {
+    // -v reads the engaged rung from the same counters, on a run of one
+    // input: a buffer on a batch would make it one batch.
+    const bool single = !o.check && !from_list && o.files.size() <= 1;
+    if ((o.diag || (o.verbose && single)) && o.trace_path.empty()) {
       trace.emplace(std::span<blake3pp::window_record>{});
       o.io.trace = &*trace;
     }
@@ -1183,6 +1253,9 @@ int run_main(int argc, char** argv) {
             }
           }
         }
+      }
+      if (o.verbose) {
+        report_settings(eng, o, trace ? &*trace : nullptr, single);
       }
     } catch (const std::exception& e) {
       println(stderr, "blake3ppsum: {}", e.what());
