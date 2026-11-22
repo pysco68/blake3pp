@@ -56,16 +56,17 @@ SELECT = """
 #endif
 """
 # Everything the library needs beyond the kernels, in link order.
-# src/diagnosis.cpp reads driver_stats and nothing else, so unlike
-# probe_file_io() below it needs no execution provider. Its declarations
-# are in the public trace.hpp, and without it each would be a link error.
+# src/diagnosis.cpp reads driver_stats and nothing else, so it needs no
+# execution provider. Its declarations are in the public trace.hpp, and
+# without it each would be a link error.
 SUPPORT = ["src/blake3pp.cpp", "src/dispatch/dispatch.cpp",
            "src/dispatch/cpu_detect_x86.cpp", "src/diagnosis.cpp",
            "src/io/file_reader.cpp", "src/io/file_writer.cpp",
            "src/io/io_engines.cpp", "src/io/stream_reader.cpp",
-           # The compiled driver the scheduler-taking file overloads and
-           # update_stream() open their files through; provider-free, so
-           # it is pasted whether or not the parallel half is.
+           # The compiled driver the scheduler-taking file overloads,
+           # update_stream() and probe_file_io() open their files
+           # through; provider-free, so it is pasted whether or not the
+           # parallel half is.
            "src/io/io_driver.cpp", "src/io_hash.cpp", "src/trace.cpp"]
 PUBLIC = ["include/blake3pp/detail/contract.hpp",
           "include/blake3pp/dispatch.hpp", "include/blake3pp/core.hpp",
@@ -96,22 +97,6 @@ PUBLIC = ["include/blake3pp/detail/contract.hpp",
 
 GLOBAL = set()          # non-kernel internals: emitted once for the file
 
-# Definitions a single file cannot carry, and what to say where they
-# were. The file pipeline (detail/pipeline/file_pipeline.hpp) is written against
-# a sender/receiver provider and the single file has none of its own:
-# its API is the sequential half, which is why file_pipeline.hpp is not
-# in PUBLIC above and parallel_io.hpp is emitted only behind
-# BLAKE3PP_AMALGAM_HAS_PARALLEL. probe_file_io() is the one definition
-# in the provider-free sources that reaches across that line (it wants
-# the plan update_file() would have made, from detail/plan/pipeline_plan.hpp,
-# and opens the file through io_driver), so it is cut here instead of
-# failing at the paste site.
-OMIT = {"src/io_hash.cpp": [("file_io_probe probe_file_io(",
-                             "probe_file_io(): it needs the file pipeline's "
-                             "plan and io_driver, which this file does "
-                             "not carry")]}
-
-
 LIB_INCLUDE = re.compile(r'^#include <(blake3pp/[^>]+\.hpp)>', re.M)
 
 
@@ -135,38 +120,6 @@ def header_closure(roots, done):
     for r in roots:
         visit(r)
     return order
-
-
-def drop_definition(text, head, why):
-    """Cut every definition whose first line starts with `head`.
-
-    Brace-counted from the signature rather than regex-matched over the
-    body, and the comment block immediately above goes with it: a
-    definition's explanation describes code this file does not have.
-    """
-    while True:
-        at = text.find("\n" + head)
-        if at < 0:
-            return text
-        start = at + 1
-        # The comment block attached above, if any.
-        while True:
-            prev = text.rfind("\n", 0, start - 1) + 1
-            if prev == start or not text[prev:start].lstrip().startswith("//"):
-                break
-            start = prev
-        depth, i, opened = 0, text.index("{", at), False
-        while i < len(text):
-            if text[i] == "{":
-                depth, opened = depth + 1, True
-            elif text[i] == "}":
-                depth -= 1
-                if opened and depth == 0:
-                    break
-            i += 1
-        end = text.index("\n", i) + 1
-        text = text[:start] + f"// Omitted from the single file: {why}.\n" + text[end:]
-
 
 
 def inline(rel, seen, variant):
@@ -377,8 +330,6 @@ def main():
             "#endif"]
     for f in SUPPORT:
         text = inline(f[len("src/"):], set(), "BLAKE3PP_AMALGAM_NS")
-        for head, why in OMIT.get(f, ()):
-            text = drop_definition(text, head, why)
         text = text.replace('#include "blake3pp_version_stamp.hpp"', stamp)
         text = text.replace('#include "blake3pp_kernel_registry.inc"', registry)
         # arch.def and io_engine.def are X-macro tables, not headers:
