@@ -32,8 +32,8 @@
 #include <utility>
 
 #include <blake3pp/detail/contract.hpp>
-#include <blake3pp/detail/driver.hpp>
-#include <blake3pp/detail/queued_reads.hpp>
+#include <blake3pp/detail/drivers/driver.hpp>
+#include <blake3pp/detail/drivers/queued_reads.hpp>
 
 namespace blake3pp::detail {
 

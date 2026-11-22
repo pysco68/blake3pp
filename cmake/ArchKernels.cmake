@@ -146,7 +146,7 @@ target_compile_definitions(blake3pp_features
   INTERFACE "BLAKE3PP_MAX_SIMD_DEGREE=${BLAKE3PP_MAX_SIMD_DEGREE}")
 
 # The deepest queue the I/O engines and the pipeline accept
-# (include/blake3pp/detail/io_geometry.hpp). A device is not what bounds it
+# (include/blake3pp/detail/plan/io_geometry.hpp). A device is not what bounds it
 # -- NVMe takes tens of thousands of outstanding commands -- the arena is:
 # every window in flight costs window_bytes, so 256 at the default 8 MiB
 # window is 2 GiB, and the measured devices land at a depth of four to

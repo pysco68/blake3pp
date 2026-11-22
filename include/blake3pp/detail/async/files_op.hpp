@@ -21,8 +21,8 @@
 #include <blake3pp/async_context.hpp>
 #include <blake3pp/core.hpp>
 #include <blake3pp/detail/async/file_op.hpp>
-#include <blake3pp/detail/ex.hpp>
-#include <blake3pp/detail/ex_compat.hpp>
+#include <blake3pp/detail/exec/ex.hpp>
+#include <blake3pp/detail/exec/ex_compat.hpp>
 #include <blake3pp/io.hpp>
 #include <blake3pp/trace.hpp>
 

@@ -66,12 +66,12 @@ SUPPORT = ["src/blake3pp.cpp", "src/dispatch/dispatch.cpp",
 PUBLIC = ["include/blake3pp/detail/contract.hpp",
           "include/blake3pp/dispatch.hpp", "include/blake3pp/core.hpp",
           "include/blake3pp/trace.hpp",
-          "include/blake3pp/detail/driver.hpp",
-          "include/blake3pp/detail/io_geometry.hpp",
+          "include/blake3pp/detail/drivers/driver.hpp",
+          "include/blake3pp/detail/plan/io_geometry.hpp",
           # Provider-free; io.hpp's plan_file() returns one.
-          "include/blake3pp/detail/pipeline_plan.hpp",
-          "include/blake3pp/detail/file_reader.hpp",
-          "include/blake3pp/detail/file_writer.hpp",
+          "include/blake3pp/detail/plan/pipeline_plan.hpp",
+          "include/blake3pp/detail/io/file_reader.hpp",
+          "include/blake3pp/detail/io/file_writer.hpp",
           # The memory and stream drivers, with the completion half they
           # share (queued_reads and its waiter), the stream's watch, and
           # the spin hint src/io/stream_reader.cpp uses. They are pasted
@@ -79,25 +79,25 @@ PUBLIC = ["include/blake3pp/detail/contract.hpp",
           # update_stream() is the one entry point there whose definition
           # is compiled, and a reader who enabled the provider would
           # otherwise reach it as a link error.
-          "include/blake3pp/detail/waiter.hpp",
-          "include/blake3pp/detail/queued_reads.hpp",
-          "include/blake3pp/detail/stream_watch.hpp",
+          "include/blake3pp/detail/drivers/waiter.hpp",
+          "include/blake3pp/detail/drivers/queued_reads.hpp",
+          "include/blake3pp/detail/drivers/stream_watch.hpp",
           "include/blake3pp/detail/cpu_relax.hpp",
-          "include/blake3pp/detail/memory_driver.hpp",
-          "include/blake3pp/detail/pipe_driver.hpp",
+          "include/blake3pp/detail/drivers/memory_driver.hpp",
+          "include/blake3pp/detail/drivers/pipe_driver.hpp",
           "include/blake3pp/io.hpp"]
 
 
 GLOBAL = set()          # non-kernel internals: emitted once for the file
 
 # Definitions a single file cannot carry, and what to say where they
-# were. The file pipeline (detail/file_pipeline.hpp) is written against
+# were. The file pipeline (detail/pipeline/file_pipeline.hpp) is written against
 # a sender/receiver provider and the single file has none of its own:
 # its API is the sequential half, which is why file_pipeline.hpp is not
 # in PUBLIC above and parallel_io.hpp is emitted only behind
 # BLAKE3PP_AMALGAM_HAS_PARALLEL. probe_file_io() is the one definition
 # in the provider-free sources that reaches across that line (it wants
-# the plan update_file() would have made, from detail/pipeline_plan.hpp,
+# the plan update_file() would have made, from detail/plan/pipeline_plan.hpp,
 # and opens the file through io_driver), so it is cut here instead of
 # failing at the paste site.
 OMIT = {"src/io_hash.cpp": [("file_io_probe probe_file_io(",
@@ -249,7 +249,7 @@ def main():
 // {'=' * 70}"""
 
     arch_def = (REPO / "include/blake3pp/detail/arch.def").read_text()
-    io_engine_def = (REPO / "include/blake3pp/detail/io_engine.def").read_text()
+    io_engine_def = (REPO / "include/blake3pp/detail/io/io_engine.def").read_text()
     out = [f"""// blake3pp, amalgamated from {version()} by website/amalgamate.py.{notice}
 //
 // Two kernels: the scalar fallback, and {"BLAKE3PP_AMALGAM_NS"}, built for whatever
@@ -318,7 +318,7 @@ def main():
     for h in PUBLIC:
         text = (REPO / h).read_text().replace("#pragma once", "")
         text = text.replace("#include <blake3pp/detail/arch.def>", arch_def)
-        text = text.replace("#include <blake3pp/detail/io_engine.def>",
+        text = text.replace("#include <blake3pp/detail/io/io_engine.def>",
                             io_engine_def)
         text = re.sub(r'#include [<"]blake3pp/[^>"]+[>"][^\n]*\n', "", text)
         out.append(text.rstrip() + "\n")
@@ -354,7 +354,7 @@ def main():
         # each is included at several places on purpose and every one
         # must keep its copy.
         text = text.replace("#include <blake3pp/detail/arch.def>", arch_def)
-        text = text.replace("#include <blake3pp/detail/io_engine.def>",
+        text = text.replace("#include <blake3pp/detail/io/io_engine.def>",
                             io_engine_def)
         text = re.sub(r'#include [<"]blake3pp/[^>"]+[>"][^\n]*\n', "", text)
         text = re.sub(r'#include "kernel/kernel.hpp"[^\n]*\n', "", text)

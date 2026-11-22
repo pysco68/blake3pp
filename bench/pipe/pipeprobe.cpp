@@ -1,5 +1,5 @@
 // pipeprobe: re-check the facts about pipes that the stream reader's
-// comments rely on (src/io/stream_reader.cpp, detail/pipe_driver.hpp).
+// comments rely on (src/io/stream_reader.cpp, detail/drivers/pipe_driver.hpp).
 //
 //   pipeprobe depth [--ms <n>]        as the consumer of a pipe: how much
 //                                     the pipe holds with nothing reading

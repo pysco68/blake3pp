@@ -1,6 +1,6 @@
-#include <blake3pp/detail/pipeline_plan.hpp>
-#include <blake3pp/detail/file_reader.hpp>
-#include <blake3pp/detail/io_driver.hpp>
+#include <blake3pp/detail/plan/pipeline_plan.hpp>
+#include <blake3pp/detail/io/file_reader.hpp>
+#include <blake3pp/detail/drivers/io_driver.hpp>
 #include <blake3pp/io.hpp>
 #include <blake3pp/trace.hpp>
 

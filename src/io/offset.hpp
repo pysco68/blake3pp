@@ -7,7 +7,7 @@
 #include <concepts>
 #include <cstdint>
 
-#include <blake3pp/detail/driver.hpp>
+#include <blake3pp/detail/drivers/driver.hpp>
 
 namespace blake3pp::detail::io_impl {
 

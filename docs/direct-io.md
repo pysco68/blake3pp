@@ -160,7 +160,7 @@ be bypassed. Which rung was engaged is reported after the fact.
 
 Every reader and writer names the rung it landed on. A name starts
 with an engine token and continues with the decorations that open
-earned. The token comes from `include/blake3pp/detail/io_engine.def`,
+earned. The token comes from `include/blake3pp/detail/io/io_engine.def`,
 which also generates the `blake3pp::io_engine` enum and
 `to_string()`; `compiled_io_engines()`, `available_io_engines()` and
 `best_io_engine()` give the same words without opening anything. The

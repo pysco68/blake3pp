@@ -34,7 +34,7 @@
 #include <vector>
 
 #include <blake3pp/core.hpp>
-#include <blake3pp/detail/file_reader.hpp>
+#include <blake3pp/detail/io/file_reader.hpp>
 #include <doctest/doctest.h>
 
 #include "temp_names.hpp"
@@ -2424,7 +2424,7 @@ TEST_CASE("the device's own time has no wait for a lane in it") {
 TEST_CASE("a failed transfer's error survives the lane's encoding") {
   // The result a lane reports is carried as a value and a category flag
   // rather than as a whole std::error_code, which is what keeps the
-  // Windows union inside io_op's storage (detail/driver.hpp). So the
+  // Windows union inside io_op's storage (detail/drivers/driver.hpp). So the
   // round trip is worth a case of its own, and over BOTH categories the
   // encoding distinguishes: errno, which is every POSIX source and every
   // cancel, and the system category, which is what the Windows backends

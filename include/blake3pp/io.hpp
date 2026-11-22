@@ -48,9 +48,9 @@
 #include <utility>
 
 #include <blake3pp/core.hpp>
-#include <blake3pp/detail/file_writer.hpp>
-#include <blake3pp/detail/io_geometry.hpp>
-#include <blake3pp/detail/pipeline_plan.hpp>
+#include <blake3pp/detail/io/file_writer.hpp>
+#include <blake3pp/detail/plan/io_geometry.hpp>
+#include <blake3pp/detail/plan/pipeline_plan.hpp>
 
 namespace blake3pp {
 
@@ -406,12 +406,12 @@ struct file_io_probe {
 /// a path; probe_file_io() is for what does.
 ///
 /// The enumerators, their two name spellings and the preference order
-/// come from detail/io_engine.def, which documents each entry. Its line
+/// come from detail/io/io_engine.def, which documents each entry. Its line
 /// order is the ABI order and is append-only.
 enum class io_engine : std::uint8_t {
 #define BLAKE3PP_IO_ENGINE(enumerator, read_name, write_name, rank, async) \
   enumerator,
-#include <blake3pp/detail/io_engine.def>
+#include <blake3pp/detail/io/io_engine.def>
 #undef BLAKE3PP_IO_ENGINE
 };
 

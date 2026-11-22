@@ -24,8 +24,8 @@
 #include <blake3pp/core.hpp>
 #include <blake3pp/detail/contract.hpp>
 #include <blake3pp/detail/current_cpu.hpp>
-#include <blake3pp/detail/ex.hpp>
-#include <blake3pp/detail/stack_budget.hpp>
+#include <blake3pp/detail/exec/ex.hpp>
+#include <blake3pp/detail/plan/stack_budget.hpp>
 #include <blake3pp/detail/tree_reducer.hpp>
 #include <blake3pp/trace.hpp>
 

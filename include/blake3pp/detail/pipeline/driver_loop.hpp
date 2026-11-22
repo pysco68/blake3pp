@@ -82,8 +82,8 @@
 #include <type_traits>
 #include <utility>
 
-#include <blake3pp/detail/driver.hpp>
-#include <blake3pp/detail/ex_compat.hpp>
+#include <blake3pp/detail/drivers/driver.hpp>
+#include <blake3pp/detail/exec/ex_compat.hpp>
 #include <blake3pp/trace.hpp>
 
 namespace blake3pp::detail {

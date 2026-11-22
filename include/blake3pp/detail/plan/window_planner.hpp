@@ -14,8 +14,8 @@
 
 #include <blake3pp/core.hpp>
 #include <blake3pp/detail/contract.hpp>
-#include <blake3pp/detail/pipeline_plan.hpp>
-#include <blake3pp/detail/stack_budget.hpp>
+#include <blake3pp/detail/plan/pipeline_plan.hpp>
+#include <blake3pp/detail/plan/stack_budget.hpp>
 
 namespace blake3pp::detail {
 

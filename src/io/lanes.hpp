@@ -18,7 +18,7 @@
 #include <utility>
 #include <vector>
 
-#include <blake3pp/detail/driver.hpp>
+#include <blake3pp/detail/drivers/driver.hpp>
 
 namespace blake3pp::detail::io_impl {
 

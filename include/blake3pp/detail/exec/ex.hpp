@@ -4,7 +4,7 @@
 //
 // It is a header of its own because two things need it from opposite
 // ends of the include graph: <blake3pp/parallel.hpp>, which is where the
-// parallel API lives, and <blake3pp/detail/ex_compat.hpp>, which the
+// parallel API lives, and <blake3pp/detail/exec/ex_compat.hpp>, which the
 // pipeline's custom senders need. With the vocabulary inside
 // parallel.hpp those two could not both be satisfied -- ex_compat would
 // include parallel.hpp, and parallel.hpp would include the pipeline that
@@ -23,6 +23,12 @@
 #else  // BLAKE3PP_EXECUTION_STDEXEC
 #include <stdexec/execution.hpp>
 #endif
+
+// Marks every translation unit that includes this execution-provider
+// bridge. The header checks (tests/CMakeLists.txt) compile each
+// provider-free header alone and fail if it is defined; a provider header
+// included without this bridge is not marked.
+#define BLAKE3PP_DETAIL_EXEC 1
 
 namespace blake3pp {
 

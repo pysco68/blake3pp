@@ -34,10 +34,10 @@
 #include <utility>
 
 #include <blake3pp/core.hpp>
-#include <blake3pp/detail/file_pipeline.hpp>
-#include <blake3pp/detail/file_reader.hpp>
-#include <blake3pp/detail/pipe_driver.hpp>
-#include <blake3pp/detail/write_pipeline.hpp>
+#include <blake3pp/detail/drivers/pipe_driver.hpp>
+#include <blake3pp/detail/io/file_reader.hpp>
+#include <blake3pp/detail/pipeline/file_pipeline.hpp>
+#include <blake3pp/detail/pipeline/write_pipeline.hpp>
 #include <blake3pp/io.hpp>
 #include <blake3pp/parallel.hpp>
 #include <blake3pp/trace.hpp>

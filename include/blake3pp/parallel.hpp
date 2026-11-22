@@ -46,13 +46,13 @@
 #include <vector>
 
 #include <blake3pp/core.hpp>
-#include <blake3pp/detail/compress.hpp>
-#include <blake3pp/detail/ex.hpp>
-#include <blake3pp/detail/io_geometry.hpp>
-#include <blake3pp/detail/memory_driver.hpp>
-#include <blake3pp/detail/pipeline_plan.hpp>
+#include <blake3pp/detail/drivers/memory_driver.hpp>
+#include <blake3pp/detail/exec/ex.hpp>
+#include <blake3pp/detail/pipeline/compress.hpp>
+#include <blake3pp/detail/pipeline/window_scope.hpp>
+#include <blake3pp/detail/plan/io_geometry.hpp>
+#include <blake3pp/detail/plan/pipeline_plan.hpp>
 #include <blake3pp/detail/tree_reducer.hpp>
-#include <blake3pp/detail/window_scope.hpp>
 #include <blake3pp/trace.hpp>
 
 #if defined(BLAKE3PP_EXECUTION_STDEXEC) || \

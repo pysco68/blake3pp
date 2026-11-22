@@ -27,8 +27,8 @@
 #include <utility>
 #include <vector>
 
-#include <blake3pp/detail/file_reader.hpp>
-#include <blake3pp/detail/file_writer.hpp>
+#include <blake3pp/detail/io/file_reader.hpp>
+#include <blake3pp/detail/io/file_writer.hpp>
 
 #include "io/io_context.hpp"
 #include "io/options.hpp"

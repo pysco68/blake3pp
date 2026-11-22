@@ -132,7 +132,7 @@ inline constexpr std::size_t u32_text_max = 10;  // 4294967295
 #define BLAKE3PP_IO_ENGINE(enumerator, read_name, write_name, rank, async) \
   case io_engine::enumerator:                                            \
     return write ? std::string_view(write_name) : std::string_view(read_name);
-#include <blake3pp/detail/io_engine.def>
+#include <blake3pp/detail/io/io_engine.def>
 #undef BLAKE3PP_IO_ENGINE
   }
   return {};

@@ -29,7 +29,7 @@
 //     degraded to next, so the chain from rung N down is the set the
 //     kernel grants, and rung N is the best engine.
 //   * The enumerators, their two spellings, the preference ranks and
-//     the async column come from include/blake3pp/detail/io_engine.def,
+//     the async column come from include/blake3pp/detail/io/io_engine.def,
 //     the list the public enum is generated from. The ranks are what
 //     the chain is checked against below, at compile time.
 //
@@ -71,7 +71,7 @@ struct engine_row {
 constexpr engine_row engine_table[] = {
 #define BLAKE3PP_IO_ENGINE(enumerator, read_name, write_name, rank, async) \
   {io_engine::enumerator, read_name, write_name, rank, (async) != 0},
-#include <blake3pp/detail/io_engine.def>
+#include <blake3pp/detail/io/io_engine.def>
 #undef BLAKE3PP_IO_ENGINE
 };
 

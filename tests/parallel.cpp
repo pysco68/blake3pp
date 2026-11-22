@@ -11,7 +11,7 @@
 #include <vector>
 
 #include <blake3pp/core.hpp>
-#include <blake3pp/detail/ex_compat.hpp>
+#include <blake3pp/detail/exec/ex_compat.hpp>
 #include <blake3pp/dispatch.hpp>
 #include <blake3pp/parallel.hpp>
 #include "spec_input.hpp"

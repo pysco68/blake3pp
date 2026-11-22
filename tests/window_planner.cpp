@@ -13,9 +13,9 @@
 #include <vector>
 
 #include <blake3pp/core.hpp>
-#include <blake3pp/detail/pipeline_plan.hpp>
-#include <blake3pp/detail/stack_budget.hpp>
-#include <blake3pp/detail/window_planner.hpp>
+#include <blake3pp/detail/plan/pipeline_plan.hpp>
+#include <blake3pp/detail/plan/stack_budget.hpp>
+#include <blake3pp/detail/plan/window_planner.hpp>
 #include <doctest/doctest.h>
 
 namespace {

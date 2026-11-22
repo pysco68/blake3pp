@@ -19,7 +19,7 @@
 #include <vector>
 #include <utility>
 
-#include <blake3pp/detail/io_geometry.hpp>
+#include <blake3pp/detail/plan/io_geometry.hpp>
 #include <blake3pp/trace.hpp>
 
 namespace b3tool {

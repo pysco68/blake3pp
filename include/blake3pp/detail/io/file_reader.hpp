@@ -28,8 +28,8 @@
 #include <span>
 #include <string_view>
 
-#include <blake3pp/detail/driver.hpp>
-#include <blake3pp/detail/io_geometry.hpp>
+#include <blake3pp/detail/drivers/driver.hpp>
+#include <blake3pp/detail/plan/io_geometry.hpp>
 
 namespace blake3pp::detail {
 

@@ -24,7 +24,7 @@
 #include <thread>
 #include <vector>
 
-#include <blake3pp/detail/memory_driver.hpp>
+#include <blake3pp/detail/drivers/memory_driver.hpp>
 #include <blake3pp/parallel.hpp>
 #include <blake3pp/parallel_backend.hpp>
 #include <doctest/doctest.h>

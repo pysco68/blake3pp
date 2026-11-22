@@ -6,7 +6,7 @@
 // backend's operation inside the caller-owned io_op and putting the
 // arena on the right side of the drain.
 
-#include <blake3pp/detail/io_driver.hpp>
+#include <blake3pp/detail/drivers/io_driver.hpp>
 
 #include <cassert>
 #include <cstddef>

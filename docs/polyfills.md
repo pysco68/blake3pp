@@ -194,7 +194,7 @@ that true as the source changes.
 The execution provider is a compile-time choice baked into object code,
 not a runtime switch, which makes it an ODR hazard the moment a header
 that names it reaches more than one translation unit compiled against
-different providers. `include/blake3pp/detail/ex_compat.hpp` documents
+different providers. `include/blake3pp/detail/exec/ex_compat.hpp` documents
 the rules a custom sender, scheduler or receiver has to follow to stay
 safe under every provider — in particular, that a namespace-scope
 template must never hold a provider's sender type unless that sender's

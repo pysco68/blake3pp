@@ -15,10 +15,10 @@
 #include <system_error>
 
 #include <blake3pp/detail/async/node.hpp>
-#include <blake3pp/detail/file_pipeline.hpp>
-#include <blake3pp/detail/io_driver.hpp>
-#include <blake3pp/detail/io_geometry.hpp>
-#include <blake3pp/detail/stack_budget.hpp>
+#include <blake3pp/detail/drivers/io_driver.hpp>
+#include <blake3pp/detail/pipeline/file_pipeline.hpp>
+#include <blake3pp/detail/plan/io_geometry.hpp>
+#include <blake3pp/detail/plan/stack_budget.hpp>
 #include <blake3pp/io.hpp>
 
 namespace blake3pp::async {

@@ -11,9 +11,9 @@
 #include <system_error>
 #include <utility>
 
-#include <blake3pp/detail/driver_loop.hpp>
-#include <blake3pp/detail/ex_compat.hpp>
-#include <blake3pp/detail/io_driver.hpp>
+#include <blake3pp/detail/drivers/io_driver.hpp>
+#include <blake3pp/detail/exec/ex_compat.hpp>
+#include <blake3pp/detail/pipeline/driver_loop.hpp>
 
 namespace blake3pp::async::detail {
 

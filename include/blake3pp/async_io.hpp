@@ -62,7 +62,7 @@
 #include <blake3pp/detail/async/file_op.hpp>
 #include <blake3pp/detail/async/files_op.hpp>
 #include <blake3pp/detail/async/sync_wait.hpp>
-#include <blake3pp/detail/ex.hpp>
+#include <blake3pp/detail/exec/ex.hpp>
 #include <blake3pp/io.hpp>
 #include <blake3pp/parallel.hpp>
 #include <blake3pp/trace.hpp>

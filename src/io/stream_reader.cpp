@@ -1,4 +1,4 @@
-// The platform's read of a stream, for detail/pipe_driver.hpp.
+// The platform's read of a stream, for detail/drivers/pipe_driver.hpp.
 //
 // Everything platform-shaped about reading a pipe lives here, so the
 // driver that windows one stays a standard-library header the pipeline
@@ -10,7 +10,7 @@
 // ran dry: the queue is empty, so a full pipe is never left undrained.
 
 #include <blake3pp/detail/cpu_relax.hpp>
-#include <blake3pp/detail/pipe_driver.hpp>
+#include <blake3pp/detail/drivers/pipe_driver.hpp>
 
 #include <algorithm>
 #include <cerrno>

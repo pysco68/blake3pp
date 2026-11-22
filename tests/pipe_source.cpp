@@ -51,8 +51,8 @@
 #include <vector>
 
 #include <blake3pp/core.hpp>
-#include <blake3pp/detail/file_pipeline.hpp>
-#include <blake3pp/detail/pipe_driver.hpp>
+#include <blake3pp/detail/drivers/pipe_driver.hpp>
+#include <blake3pp/detail/pipeline/file_pipeline.hpp>
 #include <blake3pp/parallel.hpp>
 #include <blake3pp/parallel_backend.hpp>
 #include <blake3pp/parallel_io.hpp>

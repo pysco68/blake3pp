@@ -6,7 +6,7 @@
 // states, and whether those compose with then, let_value and
 // continues_on. The answer differs per provider, and the diagnostics
 // when it goes wrong name provider internals instead of the sender at
-// fault. Each rule in <blake3pp/detail/ex_compat.hpp> comes from one of
+// fault. Each rule in <blake3pp/detail/exec/ex_compat.hpp> comes from one of
 // the failures below.
 //
 // The rest drive the io driver, the window scope and
@@ -52,11 +52,11 @@
 #include "temp_names.hpp"
 #include "test_schedulers.hpp"
 
-#include <blake3pp/detail/ex_compat.hpp>
-#include <blake3pp/detail/file_pipeline.hpp>
-#include <blake3pp/detail/io_driver.hpp>
+#include <blake3pp/detail/exec/ex_compat.hpp>
+#include <blake3pp/detail/pipeline/file_pipeline.hpp>
+#include <blake3pp/detail/drivers/io_driver.hpp>
 #include <blake3pp/parallel.hpp>
-#include <blake3pp/detail/waiter.hpp>
+#include <blake3pp/detail/drivers/waiter.hpp>
 #include <blake3pp/parallel_io.hpp>
 #include <blake3pp/trace.hpp>
 #include <doctest/doctest.h>

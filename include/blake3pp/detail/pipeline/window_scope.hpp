@@ -27,15 +27,15 @@
 #include <vector>
 
 #include <blake3pp/core.hpp>
-#include <blake3pp/detail/compress.hpp>
 #include <blake3pp/detail/contract.hpp>
-#include <blake3pp/detail/driver.hpp>
-#include <blake3pp/detail/driver_loop.hpp>
-#include <blake3pp/detail/ex_compat.hpp>
-#include <blake3pp/detail/io_geometry.hpp>
-#include <blake3pp/detail/pipeline_plan.hpp>
+#include <blake3pp/detail/drivers/driver.hpp>
+#include <blake3pp/detail/exec/ex_compat.hpp>
+#include <blake3pp/detail/pipeline/compress.hpp>
+#include <blake3pp/detail/pipeline/driver_loop.hpp>
+#include <blake3pp/detail/plan/io_geometry.hpp>
+#include <blake3pp/detail/plan/pipeline_plan.hpp>
+#include <blake3pp/detail/plan/window_planner.hpp>
 #include <blake3pp/detail/tree_reducer.hpp>
-#include <blake3pp/detail/window_planner.hpp>
 #include <blake3pp/dispatch.hpp>
 #include <blake3pp/trace.hpp>
 

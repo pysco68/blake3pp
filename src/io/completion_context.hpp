@@ -77,7 +77,7 @@
 #include <system_error>
 #include <utility>
 
-#include <blake3pp/detail/driver.hpp>
+#include <blake3pp/detail/drivers/driver.hpp>
 
 #include "io/ladder.hpp"
 #include "io/lanes.hpp"

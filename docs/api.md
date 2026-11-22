@@ -213,7 +213,7 @@ blake3pp::to_string(e, blake3pp::io_direction::write);  // "pwrite", ...
 
 Both lists are best-first, and `available_io_engines().front()` is
 `best_io_engine()`. The enum and the names come from
-`include/blake3pp/detail/io_engine.def`, as `arch` comes from
+`include/blake3pp/detail/io/io_engine.def`, as `arch` comes from
 `arch.def`.
 
 `to_string()` gives the same word a `backend` string starts with, so

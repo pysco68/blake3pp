@@ -38,7 +38,7 @@
 #include <span>
 #include <string_view>
 
-#include <blake3pp/detail/driver.hpp>
+#include <blake3pp/detail/drivers/driver.hpp>
 
 #include "io/transfer.hpp"
 

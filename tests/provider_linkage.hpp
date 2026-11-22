@@ -1,7 +1,7 @@
 #pragma once
 
 // The seam between the two translation units of the provider-linkage
-// case (RULE 6 in detail/ex_compat.hpp).
+// case (RULE 6 in detail/exec/ex_compat.hpp).
 //
 // The receiver below is at NAMESPACE scope on purpose. A receiver in an
 // anonymous namespace would give every operation state built over it
@@ -14,7 +14,7 @@
 #include <system_error>
 
 #include <blake3pp/core.hpp>
-#include <blake3pp/detail/ex_compat.hpp>
+#include <blake3pp/detail/exec/ex_compat.hpp>
 
 namespace b3test {
 

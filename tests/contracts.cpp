@@ -15,8 +15,8 @@
 #include <vector>
 
 #include <blake3pp/blake3pp.hpp>
-#include <blake3pp/detail/file_pipeline.hpp>
-#include <blake3pp/detail/memory_driver.hpp>
+#include <blake3pp/detail/drivers/memory_driver.hpp>
+#include <blake3pp/detail/pipeline/file_pipeline.hpp>
 #include <blake3pp/detail/tree_reducer.hpp>
 #include <blake3pp/parallel_backend.hpp>
 

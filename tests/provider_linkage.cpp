@@ -1,4 +1,4 @@
-// A regression case for RULE 6 in detail/ex_compat.hpp: a template at
+// A regression case for RULE 6 in detail/exec/ex_compat.hpp: a template at
 // namespace scope must not hold a provider sender unless the operation
 // types are named in its own arguments.
 //

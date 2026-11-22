@@ -77,9 +77,9 @@
 #include <blake3pp/parallel_backend.hpp>
 #endif
 
-#include <blake3pp/detail/file_pipeline.hpp>
-#include <blake3pp/detail/memory_driver.hpp>
-#include <blake3pp/detail/write_pipeline.hpp>
+#include <blake3pp/detail/drivers/memory_driver.hpp>
+#include <blake3pp/detail/pipeline/file_pipeline.hpp>
+#include <blake3pp/detail/pipeline/write_pipeline.hpp>
 
 
 #include "host_counters.hpp"

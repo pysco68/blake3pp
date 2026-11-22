@@ -9,7 +9,7 @@
 //
 // Out of line because the two entry points run once at the end of a run,
 // never per window, and <blake3pp/trace.hpp> is on the include path of
-// detail/compress.hpp and the umbrella header. The declarations and the
+// detail/pipeline/compress.hpp and the umbrella header. The declarations and the
 // contract are there; the band comparisons are here.
 
 #include <algorithm>

@@ -29,10 +29,10 @@
 #include <windows.h>
 #endif
 
-#include <blake3pp/detail/write_pipeline.hpp>
+#include <blake3pp/detail/pipeline/write_pipeline.hpp>
 #include <blake3pp/parallel.hpp>
 #include <blake3pp/parallel_backend.hpp>
-#include <blake3pp/detail/waiter.hpp>
+#include <blake3pp/detail/drivers/waiter.hpp>
 #include <blake3pp/parallel_io.hpp>
 #include <blake3pp/trace.hpp>
 

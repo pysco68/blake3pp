@@ -498,7 +498,7 @@ static_assert(tracer<buffer_tracer>);
 /// separate (diagnosis::first and diagnosis::second).
 ///
 /// Enumerators are appended, never inserted, reordered or renamed, the
-/// same rule detail/arch.def and detail/io_engine.def follow: a caller
+/// same rule detail/arch.def and detail/io/io_engine.def follow: a caller
 /// may switch over this against a library build it did not compile.
 enum class bottleneck {
   /// The pool was saturated. The hash is the constraint and I/O geometry

@@ -13,7 +13,7 @@
 #include <utility>
 #include <vector>
 
-#include <blake3pp/detail/ex_compat.hpp>
+#include <blake3pp/detail/exec/ex_compat.hpp>
 #include <blake3pp/parallel.hpp>
 
 namespace b3test {

@@ -15,10 +15,10 @@
 
 #include <blake3pp/async_context.hpp>
 #include <blake3pp/core.hpp>
-#include <blake3pp/detail/ex.hpp>
-#include <blake3pp/detail/ex_compat.hpp>
-#include <blake3pp/detail/file_pipeline.hpp>
-#include <blake3pp/detail/io_driver.hpp>
+#include <blake3pp/detail/drivers/io_driver.hpp>
+#include <blake3pp/detail/exec/ex.hpp>
+#include <blake3pp/detail/exec/ex_compat.hpp>
+#include <blake3pp/detail/pipeline/file_pipeline.hpp>
 #include <blake3pp/io.hpp>
 #include <blake3pp/trace.hpp>
 
@@ -47,7 +47,7 @@ struct forward_stop {
 // failure there is latched and reported from the round after, which is
 // the same rule every stage inside the pipeline already obeys.
 // The cell store is a template parameter, not a member alias, for the
-// reason RULE 6 in detail/ex_compat.hpp gives: it carries provider
+// reason RULE 6 in detail/exec/ex_compat.hpp gives: it carries provider
 // sender types, which have internal linkage, so naming it here keeps
 // this operation state internal to its translation unit too. Without
 // it, two units connecting the same sender with the same

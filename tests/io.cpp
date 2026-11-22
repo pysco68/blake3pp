@@ -77,7 +77,7 @@ using b3test::temp_file;
 constexpr blake3pp::io_engine every_io_engine[] = {
 #define BLAKE3PP_IO_ENGINE(enumerator, read_name, write_name, rank, async) \
   blake3pp::io_engine::enumerator,
-#include <blake3pp/detail/io_engine.def>
+#include <blake3pp/detail/io/io_engine.def>
 #undef BLAKE3PP_IO_ENGINE
 };
 
@@ -1003,7 +1003,7 @@ constexpr unsigned engine_rank(blake3pp::io_engine e) {
 #define BLAKE3PP_IO_ENGINE(enumerator, read_name, write_name, rank, async) \
   case blake3pp::io_engine::enumerator:                                    \
     return (rank);
-#include <blake3pp/detail/io_engine.def>
+#include <blake3pp/detail/io/io_engine.def>
 #undef BLAKE3PP_IO_ENGINE
   }
   return 0;
