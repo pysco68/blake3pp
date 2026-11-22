@@ -35,7 +35,7 @@ INCLUDE = re.compile(r'^#include "((?:kernel|core|io|dispatch)/[^"]+)"[^\n]*$', 
 # second copy is a redefinition. Every other kernel header is inside
 # blake3pp::kern::BLAKE3PP_ARCH_NS and is pasted once per variant.
 SHARED = {"kernel/kernel.hpp", "kernel/force_inline.hpp",
-          "kernel/endian.hpp"}
+          "kernel/endian.hpp", "kernel/schedule.hpp"}
 # The kernel is registered under a real variant name because dispatch
 # gates on that name: registering AVX-512 code as "avx2" would enable it
 # on a machine that cannot run it. So the emitted file insists that the
@@ -324,7 +324,7 @@ def main():
         out.append(text.rstrip() + "\n")
     # Variant-neutral, so once, before either kernel copy.
     for h in ("kernel/force_inline.hpp", "kernel/endian.hpp",
-              "kernel/kernel.hpp"):
+              "kernel/schedule.hpp", "kernel/kernel.hpp"):
         text = (REPO / "src" / h).read_text().replace("#pragma once", "")
         text = re.sub(r'#include [<"](kernel|blake3pp)/[^>"]+[>"][^\n]*\n', "", text)
         out.append(text.rstrip() + "\n")
