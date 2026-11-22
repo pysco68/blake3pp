@@ -27,6 +27,11 @@ See [the API reference](api.md) for the introspection calls behind it.
 Plain, keyed and derive_key hashing, extended output, and `--check` to
 verify checksum lines it printed earlier.
 
+`--no-names` prints the digest alone. `--raw` writes the output bytes
+unencoded instead of hex, for one input. `--seek N` starts the output at
+byte N of BLAKE3's extended output, so `--seek N --length L` prints
+bytes N to N+L-1. These take the meanings b3sum gives them.
+
 Checksum lines use the `sha256sum` and `b3sum` format, so `--check` also
 reads lists written by those tools: the hex digest, one space, a space
 or `*`, and the name to the end of the line. A name holding a backslash,
@@ -62,7 +67,8 @@ POSITIONALS:
 OPTIONS:
   -h,     --help              Print this help message and exit
           --version           Display program version information and exit
-  -c,     --check             read checksum lines from FILEs and verify them
+  -c,     --check Excludes: --no-names --raw --seek
+                              read checksum lines from FILEs and verify them
           --quiet Needs: --check
                               with --check: print no line for a file that verified
           --status Needs: --check
@@ -78,6 +84,12 @@ OPTIONS:
                               key-derivation mode with this context string
           --length UINT:UINT in [1 - 1048576] [32]
                               output length in bytes (extended output)
+          --seek UINT Excludes: --check
+                              start the output at this byte of the extended output
+          --no-names Excludes: --check
+                              print the digest alone, without the file name
+          --raw Excludes: --check
+                              write the output bytes unencoded instead of hex; one input only
           --arch ENUM:value in {auto, avx512, avx2, sse42, sve2_512, sve512, sve2_256, sve256, sve2_128, neon, sve128, rvv512_zvbb, rvv512, rvv256_zvbb, rvv256, rvv128_zvbb, rvv128, xthead, vsx, vxe, msa, lasx, lsx, simd128, scalar} [auto]
                               pin a SIMD variant
           --threads UINT:THREADS [<cores>]

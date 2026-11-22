@@ -598,6 +598,50 @@ elseif(CASE STREQUAL "check_quiet")
       ARGS ${flag} a)
   endforeach()
 
+elseif(CASE STREQUAL "digest_forms")
+  # --no-names prints the digest field of the named line, on the batched
+  # and the sequential path; --seek S --length L is bytes S to S+L-1 of
+  # the output, here across a 64-byte block boundary; --raw writes the
+  # bytes the hex spells. --raw takes one input, --seek stops at the end
+  # of BLAKE3's 2^64 - 1 bytes, and none of the three goes with --check.
+  file(WRITE "${WORK}/a" "a\n")
+  file(WRITE "${WORK}/b" "b\n")
+  foreach(threads 4 1)
+    run_sum(named r1 ARGS --threads ${threads} a b)
+    run_sum(bare r2 ARGS --threads ${threads} --no-names a b)
+    string(REGEX REPLACE "  [ab]\r?\n" "\n" stripped "${named}")
+    if(NOT r1 EQUAL 0 OR NOT r2 EQUAL 0 OR NOT bare STREQUAL stripped)
+      message(FATAL_ERROR "--no-names (--threads ${threads}): ${bare}")
+    endif()
+  endforeach()
+  run_sum(full r1 ARGS --no-names --length 200 a)
+  run_sum(slice r2 ARGS --no-names --seek 70 --length 100 a)
+  string(SUBSTRING "${full}" 140 200 want)
+  if(NOT r1 EQUAL 0 OR NOT r2 EQUAL 0 OR NOT slice MATCHES "^${want}\r?\n$")
+    message(FATAL_ERROR "--seek 70 --length 100 is not bytes 70-169: ${slice}")
+  endif()
+  execute_process(COMMAND ${EMULATOR} "${SUM}" --raw --length 100 a
+    WORKING_DIRECTORY "${WORK}" OUTPUT_FILE "${WORK}/raw" RESULT_VARIABLE r)
+  file(READ "${WORK}/raw" raw HEX)
+  string(SUBSTRING "${full}" 0 200 want)
+  if(NOT r EQUAL 0 OR NOT raw STREQUAL want)
+    message(FATAL_ERROR "--raw is not the hex's bytes (exit ${r}): ${raw}")
+  endif()
+  expect_refused("${SUM}" "--raw with two inputs" 2 "--raw takes one input"
+    ARGS --raw a b)
+  run_sum(last r3 ARGS --no-names --seek 18446744073709551614 --length 1 a)
+  if(NOT r3 EQUAL 0 OR NOT last MATCHES "^[0-9a-f][0-9a-f]\r?\n$")
+    message(FATAL_ERROR "--seek 2^64-2 --length 1, the output's last byte "
+            "(exit ${r3}): ${last}")
+  endif()
+  expect_refused("${SUM}" "--seek past the output's end" 2
+    "runs past the end of BLAKE3's output"
+    ARGS --seek 18446744073709551615 --length 2 a)
+  foreach(flag --raw --no-names "--seek;1")
+    expect_refused("${SUM}" "${flag} with --check" 2
+      "(--check excludes --|excludes --check)" ARGS ${flag} --check a)
+  endforeach()
+
 elseif(CASE STREQUAL "utf8_names")
   # A name no single-byte code page holds (Greek, Latin-1, CJK), given on
   # the command line, opens and comes back in the digest line as its

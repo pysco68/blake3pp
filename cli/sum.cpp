@@ -103,6 +103,9 @@ struct options {
   bool check = false;
   check_policy policy;  // --quiet, --status, --ignore-missing
   std::size_t out_len = blake3pp::digest_size;
+  std::uint64_t seek = 0;      // --seek: the output's first byte
+  bool no_names = false;       // --no-names: the digest alone
+  bool raw = false;            // --raw: the output bytes, unencoded
   std::string key_file;        // --keyed: path to 32 raw bytes or 64 hex
   std::string derive_context;  // --derive-key
   std::string trace_path;      // --trace: Chrome trace JSON out
@@ -241,25 +244,37 @@ bool report_check(const std::string& name, const std::string& expected,
 }
 
 // One file's digest line, printed the same way whichever path hashed it:
-// why the file could not be read, on stderr, or its line on stdout.
-// Returns whether it was hashed. A failed write to stdout throws
-// std::system_error, which the caller turns into the end of the run.
-bool report_digest(const std::string& name, const result& r) {
+// why the file could not be read, on stderr, or its line on stdout; with
+// no_names the line is the digest alone. Returns whether it was hashed. A
+// failed write to stdout throws std::system_error, which the caller turns
+// into the end of the run.
+bool report_digest(const std::string& name, const result& r, bool no_names) {
   if (!r.error.empty()) {
     println(stderr, "blake3ppsum: {}: {}", name, r.error);
     return false;
+  }
+  if (no_names) {
+    println(stdout, "{}", r.hex);
+    return true;
   }
   const line_name n = escape_name(name);
   println(stdout, "{}{}  {}", n.prefix, r.hex, n.text);
   return true;
 }
 
-// The first out_len bytes of h's output, as hex.
-[[nodiscard]] std::string hex_of(const blake3pp::hasher& h,
-                                 std::size_t out_len) {
+// out_len bytes of h's output, from byte `seek` on.
+[[nodiscard]] std::vector<std::byte> output_of(const blake3pp::hasher& h,
+                                               std::uint64_t seek,
+                                               std::size_t out_len) {
   std::vector<std::byte> out(out_len);
-  h.finalize(out);
-  return blake3pp::to_hex(out);
+  if (seek == 0) {
+    h.finalize(out);
+  } else {
+    blake3pp::output_reader reader = h.finalize_xof();
+    reader.seek(seek);
+    reader.fill(out);
+  }
+  return out;
 }
 
 #if defined(_MSC_VER)
@@ -281,18 +296,24 @@ class engine {
     }
   }
 
-  // Hex of the requested output length over stdin or a file. Both go
-  // through the library's pipeline when a pool exists -- a file through
-  // the platform's async reader, stdin through the stream driver, which
-  // fills one window on this thread while the pool hashes the ones
-  // before it. Without a pool each is read into the plain hasher. Either
-  // way the mode comes from the options.
-  std::string hash_hex(const std::string& path, std::size_t out_len) {
+  // The requested output of stdin or a file: out_len bytes from --seek
+  // on. Both go through the library's pipeline when a pool exists -- a
+  // file through the platform's async reader, stdin through the stream
+  // driver, which fills one window on this thread while the pool hashes
+  // the ones before it. Without a pool each is read into the plain
+  // hasher. Either way the mode comes from the options.
+  std::vector<std::byte> hash_output(const std::string& path,
+                                     std::size_t out_len) {
     blake3pp::hasher h = blake3pp::make_hasher(opts_.io);
     const auto t0 = std::chrono::steady_clock::now();
     pipelined_ = path == "-" ? hash_stdin(h) : hash_path(h, path);
     wall_ = std::chrono::steady_clock::now() - t0;
-    return hex_of(h, out_len);
+    return output_of(h, opts_.seek, out_len);
+  }
+
+  // hash_output() as hex.
+  std::string hash_hex(const std::string& path, std::size_t out_len) {
+    return blake3pp::to_hex(hash_output(path, out_len));
   }
 
   // hash_hex() as the batch reports a file: the digest, or why there is
@@ -381,7 +402,7 @@ class engine {
           [this](std::size_t) { return blake3pp::make_hasher(opts_.io); },
           [&](std::size_t i, blake3pp::hasher& h,
               const blake3pp::async::file_outcome& o) noexcept {
-            out[i] = describe(o, h, out_lens[i]);
+            out[i] = describe(o, h, opts_.seek, out_lens[i]);
             if (write_failed) {
               return;
             }
@@ -432,7 +453,7 @@ class engine {
       const std::span<const std::string> batch = all.subspan(begin, n);
       if (run_batch(batch, std::vector<std::size_t>(n, out_len),
                     [&](std::size_t i, const result& r) {
-                      return report_digest(batch[i], r);
+                      return report_digest(batch[i], r, opts_.no_names);
                     })) {
         failed = true;
       }
@@ -457,11 +478,12 @@ class engine {
 
  private:
   static result describe(const blake3pp::async::file_outcome& o,
-                         blake3pp::hasher& h, std::size_t out_len) noexcept {
+                         blake3pp::hasher& h, std::uint64_t seek,
+                         std::size_t out_len) noexcept {
     result r;
     try {
       if (o.ok()) {
-        r.hex = hex_of(h, out_len);
+        r.hex = blake3pp::to_hex(output_of(h, seek, out_len));
       } else if (o.error) {
         r.error = o.error.message();
         r.code = o.error;
@@ -781,7 +803,7 @@ bool run_checks(engine& eng, const std::vector<std::string>& lists,
 // The printing mode: one digest line per file, in input order. True when
 // a file failed or stdout did.
 bool run_digests(engine& eng, const std::vector<std::string>& files,
-                 std::size_t out_len) {
+                 std::size_t out_len, bool no_names) {
   if (eng.can_batch(files)) {
     // Several files over one context: one arena, several in flight,
     // lines printed as files complete, in input order.
@@ -791,7 +813,7 @@ bool run_digests(engine& eng, const std::vector<std::string>& files,
   for (const auto& f : files) {
     // A failed write is stdout's, not the file's: main() reports it.
     try {
-      if (!report_digest(f, eng.hash_result(f, out_len))) {
+      if (!report_digest(f, eng.hash_result(f, out_len), no_names)) {
         failed = true;
       }
     } catch (const std::system_error&) {
@@ -800,6 +822,19 @@ bool run_digests(engine& eng, const std::vector<std::string>& files,
     }
   }
   return failed;
+}
+
+// --raw: the one input's output bytes, unencoded. True when it failed;
+// a failed write to stdout is left to main() to report.
+bool run_raw(engine& eng, const std::string& file, std::size_t out_len) {
+  std::vector<std::byte> out;
+  try {
+    out = eng.hash_output(file, out_len);
+  } catch (const std::exception& e) {
+    println(stderr, "blake3ppsum: {}: {}", file, e.what());
+    return true;
+  }
+  return std::fwrite(out.data(), 1, out.size(), stdout) != out.size();
 }
 
 int run_main(int argc, char** argv) {
@@ -829,6 +864,12 @@ int run_main(int argc, char** argv) {
   app.add_option("--length", o.out_len, "output length in bytes (extended output)")
       ->check(CLI::Range(std::size_t{1}, mib))
       ->capture_default_str();
+  app.add_option("--seek", o.seek, "start the output at this byte of the extended output")
+      ->excludes(check_opt);
+  app.add_flag("--no-names", o.no_names, "print the digest alone, without the file name")
+      ->excludes(check_opt);
+  app.add_flag("--raw", o.raw, "write the output bytes unencoded instead of hex; one input only")
+      ->excludes(check_opt);
 
   app.add_option("--arch", o.io.a, "pin a SIMD variant")
       ->transform(b3tool::arch_transformer())
@@ -873,6 +914,17 @@ int run_main(int argc, char** argv) {
 
   if (o.key_file == "-" && (o.files.empty() || std::find(o.files.begin(), o.files.end(), "-") != o.files.end())) {
     println(stderr, "blake3ppsum: with the key on stdin, data must come from files");
+    return b3tool::exit_usage;
+  }
+
+  // BLAKE3's output is at most 2^64 - 1 bytes.
+  if (o.seek > std::numeric_limits<std::uint64_t>::max() - o.out_len) {
+    println(stderr, "blake3ppsum: --seek {} with --length {} runs past the "
+            "end of BLAKE3's output", o.seek, o.out_len);
+    return b3tool::exit_usage;
+  }
+  if (o.raw && o.files.size() > 1) {
+    println(stderr, "blake3ppsum: --raw takes one input");
     return b3tool::exit_usage;
   }
 
@@ -968,8 +1020,9 @@ int run_main(int argc, char** argv) {
     // The run itself. Past this point a failure is the work's, not the
     // invocation's: it exits 1, and the trace is written either way.
     try {
-      if (o.check ? run_checks(eng, o.files, o.policy)
-                  : run_digests(eng, o.files, o.out_len)) {
+      if (o.check   ? run_checks(eng, o.files, o.policy)
+          : o.raw   ? run_raw(eng, o.files.front(), o.out_len)
+                    : run_digests(eng, o.files, o.out_len, o.no_names)) {
         failed = true;
       }
       if (!o.check) {
