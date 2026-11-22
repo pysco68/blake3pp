@@ -58,6 +58,9 @@ add_custom_target(help_docs
 # smoketest.cmake).
 # A sanitizer's shadow memory does not fit the address-space limit that
 # gen_short_buffer runs under.
+# file_lists writes a NUL-separated list through Python, which CMake
+# script mode cannot write; the case skips that part without it.
+find_package(Python3 COMPONENTS Interpreter)
 if(CMAKE_CXX_FLAGS MATCHES "-fsanitize")
   set(b3_sanitized ON)
 else()
@@ -68,6 +71,7 @@ foreach(case version engines empty_stdin stdin_parallel stdin_diag sum_diag_file
     batch_no_async
     check_roundtrip check_batched check_empty_list check_crlf check_names
     check_escaped_line check_nonhex check_counts check_quiet digest_forms
+    file_lists
     utf8_names check_utf8_list
     gen_utf8_names length_prefix
     keyed_roundtrip derive_key gen_deterministic gen_seek gen_threads
@@ -85,6 +89,7 @@ foreach(case version engines empty_stdin stdin_parallel stdin_diag sum_diag_file
       # script-mode driver must carry it explicitly for cross builds.
       "-DEMULATOR=${CMAKE_CROSSCOMPILING_EMULATOR}"
       "-DSANITIZED=${b3_sanitized}"
+      "-DPYTHON=${Python3_EXECUTABLE}"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/smoketest.cmake")
 endforeach()
 
@@ -94,7 +99,6 @@ endforeach()
 # interpreter is named by path: ctest runs a command that names a target
 # under the emulator, which would hand Python to node.
 if(NOT WIN32)
-  find_package(Python3 COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)
     add_test(NAME cli_stdin_nonblock
       COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/stdin_nonblock.py"

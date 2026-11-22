@@ -95,7 +95,10 @@ using std::println;
 template <class... Args>
 void print(std::FILE* stream, std::format_string<Args...> fmt,
            Args&&... args) {
-  std::fputs(std::format(fmt, std::forward<Args>(args)...).c_str(), stream);
+  // Written with its byte count: a NUL in the text (--zero) is part of
+  // the output.
+  const std::string text = std::format(fmt, std::forward<Args>(args)...);
+  std::fwrite(text.data(), 1, text.size(), stream);
 }
 
 template <class... Args>

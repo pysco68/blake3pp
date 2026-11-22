@@ -39,6 +39,7 @@
 
 #include "checksum_format.hpp"
 #include "diagnosis_report.hpp"
+#include "input_file.hpp"
 #include "tool_common.hpp"
 #include "trace_json.hpp"
 
@@ -73,6 +74,12 @@ constexpr std::size_t batch_max_entries = 4096;
 constexpr std::size_t batch_min_entries = 64;
 constexpr std::size_t batch_hex_bytes = std::size_t{64} << 20;
 
+// The hex one digest of out_len bytes takes toward batch_hex_bytes, held
+// at the budget: only reaching it matters, and --length is not bounded.
+[[nodiscard]] constexpr std::size_t batch_hex_of(std::size_t out_len) noexcept {
+  return out_len > batch_hex_bytes / 2 ? batch_hex_bytes : 2 * out_len;
+}
+
 // The size of standard input if it is a regular file (a redirect), or
 // nothing for a pipe, a terminal or a device.
 std::optional<std::uint64_t> stdin_file_size() noexcept {
@@ -95,6 +102,14 @@ struct check_policy {
   bool quiet = false;           // no OK lines
   bool status = false;          // no verdict lines, line warnings or summary
   bool ignore_missing = false;  // a file that does not exist is skipped
+  bool zero = false;            // --zero: NUL-terminated records, names as
+                                // they are
+};
+
+// How a digest line is written, from --no-names and --zero.
+struct line_format {
+  bool no_names = false;  // the digest alone
+  bool zero = false;      // a NUL ends the line, and the name is unescaped
 };
 
 struct options {
@@ -104,8 +119,10 @@ struct options {
   check_policy policy;  // --quiet, --status, --ignore-missing
   std::size_t out_len = blake3pp::digest_size;
   std::uint64_t seek = 0;      // --seek: the output's first byte
-  bool no_names = false;       // --no-names: the digest alone
+  line_format format;          // --no-names, --zero
   bool raw = false;            // --raw: the output bytes, unencoded
+  std::string files_from;      // --files-from: names, one per line
+  std::string files0_from;     // --files0-from: names, NUL-terminated
   std::string key_file;        // --keyed: path to 32 raw bytes or 64 hex
   std::string derive_context;  // --derive-key
   std::string trace_path;      // --trace: Chrome trace JSON out
@@ -210,7 +227,8 @@ struct check_counts {
 
 // One listed file's verdict under --check, printed and counted the same
 // way whichever path hashed it: why the file could not be read, on
-// stderr, then the line for it on stdout. --status prints no verdict
+// stderr, then the line for it on stdout, escaped as a digest line is or
+// under --zero as it is and ended by a NUL. --status prints no verdict
 // line and --quiet no OK line; why a file could not be read is printed
 // either way. With --ignore-missing a file that does not exist is
 // skipped: no line and no count. Returns whether it passed. A failed
@@ -219,7 +237,9 @@ struct check_counts {
 bool report_check(const std::string& name, const std::string& expected,
                   const result& r, const check_policy& policy,
                   check_counts& counts) {
-  const line_name n = escape_name(name);
+  const line_name n =
+      policy.zero ? line_name{"", name} : escape_name(name);
+  const char end = policy.zero ? '\0' : '\n';
   if (!r.error.empty()) {
     if (policy.ignore_missing &&
         r.code == std::errc::no_such_file_or_directory) {
@@ -228,7 +248,7 @@ bool report_check(const std::string& name, const std::string& expected,
     counts.unreadable++;
     println(stderr, "blake3ppsum: {}: {}", name, r.error);
     if (!policy.status) {
-      println(stdout, "{}{}: FAILED open or read", n.prefix, n.text);
+      print(stdout, "{}{}: FAILED open or read{}", n.prefix, n.text, end);
     }
     return false;
   }
@@ -238,27 +258,31 @@ bool report_check(const std::string& name, const std::string& expected,
     counts.mismatched++;
   }
   if (!policy.status && !(ok && policy.quiet)) {
-    println(stdout, "{}{}: {}", n.prefix, n.text, ok ? "OK" : "FAILED");
+    print(stdout, "{}{}: {}{}", n.prefix, n.text, ok ? "OK" : "FAILED", end);
   }
   return ok;
 }
 
 // One file's digest line, printed the same way whichever path hashed it:
-// why the file could not be read, on stderr, or its line on stdout; with
-// no_names the line is the digest alone. Returns whether it was hashed. A
-// failed write to stdout throws std::system_error, which the caller turns
-// into the end of the run.
-bool report_digest(const std::string& name, const result& r, bool no_names) {
+// why the file could not be read, on stderr, or its line on stdout. With
+// --no-names the line is the digest alone; with --zero it ends with a NUL
+// and holds the name as it is. Returns whether it was hashed. A failed
+// write to stdout throws std::system_error, which the caller turns into
+// the end of the run.
+bool report_digest(const std::string& name, const result& r,
+                   const line_format& format) {
   if (!r.error.empty()) {
     println(stderr, "blake3ppsum: {}: {}", name, r.error);
     return false;
   }
-  if (no_names) {
-    println(stdout, "{}", r.hex);
+  const char end = format.zero ? '\0' : '\n';
+  if (format.no_names) {
+    print(stdout, "{}{}", r.hex, end);
     return true;
   }
-  const line_name n = escape_name(name);
-  println(stdout, "{}{}  {}", n.prefix, r.hex, n.text);
+  const line_name n =
+      format.zero ? line_name{"", name} : escape_name(name);
+  print(stdout, "{}{}  {}{}", n.prefix, r.hex, n.text, end);
   return true;
 }
 
@@ -438,10 +462,7 @@ class engine {
   bool hash_many(const std::vector<std::string>& files, std::size_t out_len) {
     bool failed = false;
     const std::span<const std::string> all{files};
-    // Hex per digest, held at the budget: only reaching it matters, and
-    // --length is not bounded.
-    const std::size_t hex =
-        out_len > batch_hex_bytes / 2 ? batch_hex_bytes : 2 * out_len;
+    const std::size_t hex = batch_hex_of(out_len);
     for (std::size_t begin = 0;
          begin < all.size() && std::ferror(stdout) == 0;) {
       std::size_t n = 1;
@@ -453,7 +474,7 @@ class engine {
       const std::span<const std::string> batch = all.subspan(begin, n);
       if (run_batch(batch, std::vector<std::size_t>(n, out_len),
                     [&](std::size_t i, const result& r) {
-                      return report_digest(batch[i], r, opts_.no_names);
+                      return report_digest(batch[i], r, opts_.format);
                     })) {
         failed = true;
       }
@@ -715,9 +736,15 @@ void run_check(engine& eng, std::istream& in, std::string_view list_name,
     return std::ferror(stdout) == 0;
   };
 
+  // Under --zero a record ends at a NUL and is taken as it is: no carriage
+  // return is dropped, and none starts a comment.
+  const char delim = policy.zero ? '\0' : '\n';
   std::string line;
-  for (std::uint64_t line_no = 1; std::getline(in, line); ++line_no) {
-    const std::optional<std::string_view> entry = list_entry(line);
+  for (std::uint64_t line_no = 1; std::getline(in, line, delim); ++line_no) {
+    const std::optional<std::string_view> entry =
+        policy.zero ? (line.empty() ? std::nullopt
+                                    : std::optional<std::string_view>{line})
+                    : list_entry(line);
     if (!entry) {
       continue;
     }
@@ -803,7 +830,7 @@ bool run_checks(engine& eng, const std::vector<std::string>& lists,
 // The printing mode: one digest line per file, in input order. True when
 // a file failed or stdout did.
 bool run_digests(engine& eng, const std::vector<std::string>& files,
-                 std::size_t out_len, bool no_names) {
+                 std::size_t out_len, const line_format& format) {
   if (eng.can_batch(files)) {
     // Several files over one context: one arena, several in flight,
     // lines printed as files complete, in input order.
@@ -813,7 +840,7 @@ bool run_digests(engine& eng, const std::vector<std::string>& files,
   for (const auto& f : files) {
     // A failed write is stdout's, not the file's: main() reports it.
     try {
-      if (!report_digest(f, eng.hash_result(f, out_len), no_names)) {
+      if (!report_digest(f, eng.hash_result(f, out_len), format)) {
         failed = true;
       }
     } catch (const std::system_error&) {
@@ -822,6 +849,65 @@ bool run_digests(engine& eng, const std::vector<std::string>& files,
     }
   }
   return failed;
+}
+
+// --files-from and --files0-from: the names a list holds, hashed and
+// printed as FILE operands are, one batch at a time (batch_full) so that
+// a list of any length runs in bounded memory; a traced run is one batch,
+// whatever the list's length. A record ends at `delim`.
+// A newline list drops one trailing carriage return from each name, so a
+// CRLF list reads on every platform, and skips empty lines; in a NUL list
+// an empty record is an error for that entry. "-" names standard input,
+// except while standard input holds the list or the key (stdin_holder).
+// True when an entry failed, the list could not be read or stdout failed.
+bool run_list(engine& eng, b3cli::input_file& in, std::string_view list_name,
+              char delim, const char* stdin_holder, std::size_t out_len,
+              const line_format& format) {
+  bool failed = false;
+  std::vector<std::string> names;
+  std::size_t hex_bytes = 0;
+  // Hashes the names read so far and clears them. False once stdout has
+  // failed.
+  const auto flush = [&] {
+    if (run_digests(eng, names, out_len, format)) {
+      failed = true;
+    }
+    names.clear();
+    hex_bytes = 0;
+    return std::ferror(stdout) == 0;
+  };
+  std::string name;
+  for (std::uint64_t record = 1; in.read_record(name, delim); ++record) {
+    if (delim == '\n') {
+      if (name.ends_with('\r')) {
+        name.pop_back();
+      }
+      if (name.empty()) {
+        continue;
+      }
+    } else if (name.empty()) {
+      println(stderr, "blake3ppsum: {}:{}: empty file name", list_name, record);
+      failed = true;
+      continue;
+    }
+    if (name == "-" && stdin_holder != nullptr) {
+      println(stderr, "blake3ppsum: {}:{}: '-' cannot be read: standard "
+              "input holds the {}", list_name, record, stdin_holder);
+      failed = true;
+      continue;
+    }
+    names.push_back(std::move(name));
+    hex_bytes = std::min(hex_bytes + batch_hex_of(out_len), batch_hex_bytes);
+    if (eng.batch_full(names.size(), hex_bytes) && !flush()) {
+      return true;
+    }
+  }
+  if (in.error()) {
+    println(stderr, "blake3ppsum: {}: read error: {}", list_name,
+            in.error().message());
+    failed = true;
+  }
+  return !flush() || failed;
 }
 
 // --raw: the one input's output bytes, unencoded. True when it failed;
@@ -866,10 +952,16 @@ int run_main(int argc, char** argv) {
       ->capture_default_str();
   app.add_option("--seek", o.seek, "start the output at this byte of the extended output")
       ->excludes(check_opt);
-  app.add_flag("--no-names", o.no_names, "print the digest alone, without the file name")
+  app.add_flag("--no-names", o.format.no_names, "print the digest alone, without the file name")
       ->excludes(check_opt);
-  app.add_flag("--raw", o.raw, "write the output bytes unencoded instead of hex; one input only")
+  auto* raw_opt = app.add_flag("--raw", o.raw, "write the output bytes unencoded instead of hex; one input only")
       ->excludes(check_opt);
+  auto* from_opt = app.add_option("--files-from", o.files_from, "hash the files FILE names, one per line ('-' reads the list from standard input)")
+      ->excludes(check_opt)->excludes(raw_opt);
+  app.add_option("--files0-from", o.files0_from, "hash the files FILE names, each ended by a NUL ('-' reads the list from standard input)")
+      ->excludes(check_opt)->excludes(raw_opt)->excludes(from_opt);
+  app.add_flag("-z,--zero", o.format.zero, "end each output line with a NUL instead of a newline and write names unescaped; with --check, read list records ended by a NUL")
+      ->excludes(raw_opt);
 
   app.add_option("--arch", o.io.a, "pin a SIMD variant")
       ->transform(b3tool::arch_transformer())
@@ -912,7 +1004,12 @@ int run_main(int argc, char** argv) {
     return b3tool::exit_usage;
   }
 
-  if (o.key_file == "-" && (o.files.empty() || std::find(o.files.begin(), o.files.end(), "-") != o.files.end())) {
+  // With the key on standard input, no data may come from there: an
+  // implicit "-" (no FILE operand and no list) or an explicit one. A
+  // list's own "-" entries are refused as they are read.
+  const bool from_list = !o.files_from.empty() || !o.files0_from.empty();
+  if (o.key_file == "-" && ((o.files.empty() && !from_list) ||
+                            std::find(o.files.begin(), o.files.end(), "-") != o.files.end())) {
     println(stderr, "blake3ppsum: with the key on stdin, data must come from files");
     return b3tool::exit_usage;
   }
@@ -927,14 +1024,33 @@ int run_main(int argc, char** argv) {
     println(stderr, "blake3ppsum: --raw takes one input");
     return b3tool::exit_usage;
   }
+  o.policy.zero = o.format.zero;
+  const std::string& list_path = !o.files_from.empty() ? o.files_from : o.files0_from;
+  if (from_list && !o.files.empty()) {
+    println(stderr, "blake3ppsum: --files-from and --files0-from take no FILE operands");
+    return b3tool::exit_usage;
+  }
+  if (from_list && list_path == "-" && o.key_file == "-") {
+    println(stderr, "blake3ppsum: with the key on stdin, the list must come from a file");
+    return b3tool::exit_usage;
+  }
+  // Opened before any work starts, so a list that is not there is a usage
+  // error. Binary, as standard input is: a newline list drops the carriage
+  // return of a CRLF line itself, on every platform.
+  b3cli::input_file list_in;  // standard input until a path is opened
+  if (from_list && list_path != "-" && !list_in.open(list_path)) {
+    println(stderr, "blake3ppsum: {}: cannot open: {}", list_path,
+            list_in.error().message());
+    return b3tool::exit_usage;
+  }
 
   // --diag reads the counters of one run. A batch or a checksum list
   // would sum several runs into one record, so the combination is a
   // usage error.
-  if (o.diag && (o.check || o.files.size() > 1)) {
+  if (o.diag && (o.check || from_list || o.files.size() > 1)) {
     println(stderr,
             "blake3ppsum: --diag describes one run: give at most one FILE, "
-            "and not --check");
+            "and not --check or a list of files");
     return b3tool::exit_usage;
   }
 
@@ -957,11 +1073,13 @@ int run_main(int argc, char** argv) {
       trace.emplace(std::span<blake3pp::window_record>{});
       o.io.trace = &*trace;
     }
-    if (o.files.empty()) {
+    if (o.files.empty() && !from_list) {
       o.files.emplace_back("-");
     }
     if (!o.trace_path.empty()) {
-      std::uint64_t windows = 0;
+      // A list of files is unsized, like a --check list: its files are
+      // named only as it is read.
+      std::uint64_t windows = from_list ? unsized_trace_windows : 0;
       for (const auto& f : o.files) {
         std::optional<std::uint64_t> size;
         if (o.check) {
@@ -1020,9 +1138,14 @@ int run_main(int argc, char** argv) {
     // The run itself. Past this point a failure is the work's, not the
     // invocation's: it exits 1, and the trace is written either way.
     try {
-      if (o.check   ? run_checks(eng, o.files, o.policy)
-          : o.raw   ? run_raw(eng, o.files.front(), o.out_len)
-                    : run_digests(eng, o.files, o.out_len, o.no_names)) {
+      const char* stdin_holder =
+          list_path == "-" ? "list" : o.key_file == "-" ? "key" : nullptr;
+      if (o.check       ? run_checks(eng, o.files, o.policy)
+          : o.raw       ? run_raw(eng, o.files.front(), o.out_len)
+          : from_list   ? run_list(eng, list_in, list_path,
+                                   o.files_from.empty() ? '\0' : '\n',
+                                   stdin_holder, o.out_len, o.format)
+                        : run_digests(eng, o.files, o.out_len, o.format)) {
         failed = true;
       }
       if (!o.check) {

@@ -642,6 +642,123 @@ elseif(CASE STREQUAL "digest_forms")
       "(--check excludes --|excludes --check)" ARGS ${flag} --check a)
   endforeach()
 
+elseif(CASE STREQUAL "file_lists")
+  # --files-from and --files0-from hash the names a list holds as FILE
+  # operands are; --zero ends each output line with a NUL and leaves the
+  # name unescaped, and --check --zero reads such a list back. Names with
+  # a tab, a backslash or a newline are left out on Windows, which does
+  # not allow them.
+  set(names "a b" "x#y" "ü")
+  if(NOT CMAKE_HOST_WIN32)
+    list(APPEND names "t\tb" "bs\\x" "nl\nx")
+  endif()
+  foreach(n IN LISTS names)
+    file(WRITE "${WORK}/${n}" "${n}\n")
+  endforeach()
+  # A newline list cannot hold a name with a newline. Its lines end in
+  # CRLF and a blank line follows the first, which the list drops and
+  # skips. file(WRITE) on Windows writes every "\n" as CRLF already, so
+  # the endings are set by NEWLINE_STYLE, which writes the same bytes on
+  # every platform.
+  set(plain ${names})
+  list(FILTER plain EXCLUDE REGEX "\n")
+  run_sum(want r ARGS ${plain})
+  list(GET plain 0 first)
+  list(SUBLIST plain 1 -1 rest)
+  list(JOIN rest "\n" rest)
+  file(CONFIGURE OUTPUT "${WORK}/list" CONTENT "${first}\n\n${rest}\n" @ONLY
+       NEWLINE_STYLE CRLF)
+  run_sum(out r1 ARGS --files-from list)
+  run_sum(piped r2 ARGS --files-from - STDIN "${WORK}/list")
+  if(NOT r EQUAL 0 OR NOT r1 EQUAL 0 OR NOT r2 EQUAL 0
+     OR NOT out STREQUAL want OR NOT piped STREQUAL want)
+    message(FATAL_ERROR "--files-from (exit ${r1}, ${r2}): ${out} | ${piped}")
+  endif()
+
+  # --zero: each name's digest, two spaces, the name as it is, a NUL.
+  execute_process(COMMAND ${EMULATOR} "${SUM}" --threads ${SMOKE_THREADS}
+      --zero ${names}
+    WORKING_DIRECTORY "${WORK}" OUTPUT_FILE "${WORK}/zlist" RESULT_VARIABLE r)
+  run_sum(lines r2 ARGS --no-names ${names})
+  string(REGEX MATCHALL "[0-9a-f]+" digests "${lines}")
+  list(LENGTH names count)
+  math(EXPR last "${count} - 1")
+  set(want_hex "")
+  foreach(i RANGE ${last})
+    list(GET digests ${i} d)
+    list(GET names ${i} n)
+    file(WRITE "${WORK}/record" "${d}  ${n}")
+    file(READ "${WORK}/record" h HEX)
+    string(APPEND want_hex "${h}00")
+  endforeach()
+  file(READ "${WORK}/zlist" got HEX)
+  if(NOT r EQUAL 0 OR NOT got STREQUAL want_hex)
+    message(FATAL_ERROR "--zero output (exit ${r}): ${got}, want ${want_hex}")
+  endif()
+  execute_process(COMMAND ${EMULATOR} "${SUM}" --threads ${SMOKE_THREADS}
+      --check --zero zlist
+    WORKING_DIRECTORY "${WORK}" OUTPUT_FILE "${WORK}/verdicts"
+    RESULT_VARIABLE r)
+  file(READ "${WORK}/verdicts" v HEX)
+  string(REGEX MATCHALL "3a204f4b00" oks "${v}")
+  list(LENGTH oks n_ok)
+  if(NOT r EQUAL 0 OR NOT n_ok EQUAL count)
+    message(FATAL_ERROR "--check --zero: exit ${r}, ${n_ok} of ${count} OK")
+  endif()
+
+  # --files0-from takes every name, and an empty record is an error for
+  # that entry.
+  if(PYTHON)
+    execute_process(COMMAND "${PYTHON}" -c
+      "import sys; n = sys.argv[2:]; open(sys.argv[1], 'wb').write(b''.join(x.encode() + b'\\0' for x in n[:1] + [''] + n[1:]))"
+      "${WORK}/list0" ${names} RESULT_VARIABLE pr)
+    run_sum(want_all r1 ARGS ${names})
+    run_sum(out r ERR_VAR err ARGS --files0-from list0)
+    if(NOT pr EQUAL 0 OR NOT r EQUAL 1 OR NOT out STREQUAL want_all
+       OR NOT err MATCHES "list0:2: empty file name")
+      message(FATAL_ERROR "--files0-from (exit ${r}): ${out} ${err}")
+    endif()
+  else()
+    message(STATUS "--files0-from skipped: no Python to write the list")
+  endif()
+
+  # "-" in a list read from standard input is an error for that entry.
+  file(WRITE "${WORK}/dash" "-\nx#y\n")
+  run_sum(out r ERR_VAR err ARGS --files-from - STDIN "${WORK}/dash")
+  if(NOT r EQUAL 1 OR NOT out MATCHES "^[0-9a-f]+  x#y\r?\n$"
+     OR NOT err MATCHES "-:1: '-' cannot be read: standard input holds the list")
+    message(FATAL_ERROR "'-' in a list on stdin (exit ${r}): ${out} ${err}")
+  endif()
+  # The key on standard input goes with a list from a file; a "-" entry
+  # of that list is then an error for that entry alone.
+  file(WRITE "${WORK}/hexkey"
+    "3031323334353637383961626364656630313233343536373839616263646566")
+  run_sum(keyed r1 ARGS --keyed hexkey ${plain})
+  run_sum(out r2 ARGS --keyed - --files-from list STDIN "${WORK}/hexkey")
+  if(NOT r1 EQUAL 0 OR NOT r2 EQUAL 0 OR NOT out STREQUAL keyed)
+    message(FATAL_ERROR "--keyed - with --files-from (exit ${r2}): ${out}")
+  endif()
+  run_sum(out r ERR_VAR err ARGS --keyed - --files-from dash STDIN "${WORK}/hexkey")
+  if(NOT r EQUAL 1 OR NOT out MATCHES "^[0-9a-f]+  x#y\r?\n$"
+     OR NOT err MATCHES "dash:1: '-' cannot be read: standard input holds the key")
+    message(FATAL_ERROR "'-' in a keyed list (exit ${r}): ${out} ${err}")
+  endif()
+  expect_refused("${SUM}" "--files-from with a FILE operand" 2
+    "take no FILE operands" ARGS --files-from list "x#y")
+  expect_refused("${SUM}" "a --files-from list that is not there" 2
+    "nolist: cannot open" ARGS --files-from nolist)
+  # A directory opens but does not read: the list fails the run, and is
+  # not taken as ended. Windows refuses the open instead.
+  if(NOT CMAKE_HOST_WIN32)
+    file(MAKE_DIRECTORY "${WORK}/listdir")
+    run_sum(out r ERR_VAR err ARGS --files-from listdir)
+    if(NOT r EQUAL 1 OR NOT out STREQUAL "" OR NOT err MATCHES "listdir: read error")
+      message(FATAL_ERROR "--files-from of a directory (exit ${r}): ${out} ${err}")
+    endif()
+  endif()
+  expect_refused("${SUM}" "--files-from with --check" 2 "excludes"
+    ARGS --files-from list --check)
+
 elseif(CASE STREQUAL "utf8_names")
   # A name no single-byte code page holds (Greek, Latin-1, CJK), given on
   # the command line, opens and comes back in the digest line as its
@@ -919,6 +1036,13 @@ elseif(CASE STREQUAL "batch_boundary")
   list(LENGTH lines n)
   if(NOT n EQUAL 4100)
     message(FATAL_ERROR "4100 files printed ${n} lines")
+  endif()
+  # The same names from a list, read a batch at a time.
+  list(JOIN names "\n" body)
+  file(WRITE "${WORK}/names" "${body}\n")
+  run_sum(listed r3 ARGS --files-from names)
+  if(NOT r3 EQUAL 0 OR NOT listed STREQUAL batched)
+    message(FATAL_ERROR "4100 names from --files-from (exit ${r3}) differ")
   endif()
   # The list again, with a malformed line and a wrong digest past the
   # first batch: f5098's line carries f5099's digest.

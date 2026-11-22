@@ -32,6 +32,19 @@ unencoded instead of hex, for one input. `--seek N` starts the output at
 byte N of BLAKE3's extended output, so `--seek N --length L` prints
 bytes N to N+L-1. These take the meanings b3sum gives them.
 
+`--files-from FILE` hashes the files FILE names, one per line, and
+`--files0-from FILE` those it names in records ended by a NUL, as
+`find -print0` writes them; `-` reads the list from standard input. A
+list of any length is read and hashed a batch at a time, except under
+`--trace`, which hashes it as one batch. A list that cannot be opened
+is a usage error (exit 2); a `--check` list that cannot be opened is a
+failure of the work (exit 1). In a newline
+list one trailing carriage return is dropped and empty lines are
+skipped; in a NUL list an empty record is an error. `--zero` (`-z`)
+ends each output line with a NUL instead of a newline and writes names
+unescaped, and with `--check` reads list records ended by a NUL, so a
+list written with `--zero` verifies with `--check --zero`.
+
 Checksum lines use the `sha256sum` and `b3sum` format, so `--check` also
 reads lists written by those tools: the hex digest, one space, a space
 or `*`, and the name to the end of the line. A name holding a backslash,
@@ -67,7 +80,7 @@ POSITIONALS:
 OPTIONS:
   -h,     --help              Print this help message and exit
           --version           Display program version information and exit
-  -c,     --check Excludes: --no-names --raw --seek
+  -c,     --check Excludes: --files-from --files0-from --no-names --raw --seek
                               read checksum lines from FILEs and verify them
           --quiet Needs: --check
                               with --check: print no line for a file that verified
@@ -88,8 +101,17 @@ OPTIONS:
                               start the output at this byte of the extended output
           --no-names Excludes: --check
                               print the digest alone, without the file name
-          --raw Excludes: --check
+          --raw Excludes: --check --files-from --files0-from --zero
                               write the output bytes unencoded instead of hex; one input only
+          --files-from TEXT Excludes: --check --files0-from --raw
+                              hash the files FILE names, one per line ('-' reads the list from
+                              standard input)
+          --files0-from TEXT Excludes: --check --files-from --raw
+                              hash the files FILE names, each ended by a NUL ('-' reads the
+                              list from standard input)
+  -z,     --zero Excludes: --raw
+                              end each output line with a NUL instead of a newline and write
+                              names unescaped; with --check, read list records ended by a NUL
           --arch ENUM:value in {auto, avx512, avx2, sse42, sve2_512, sve512, sve2_256, sve256, sve2_128, neon, sve128, rvv512_zvbb, rvv512, rvv256_zvbb, rvv256, rvv128_zvbb, rvv128, xthead, vsx, vxe, msa, lasx, lsx, simd128, scalar} [auto]
                               pin a SIMD variant
           --threads UINT:THREADS [<cores>]
