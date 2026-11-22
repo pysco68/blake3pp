@@ -62,6 +62,17 @@ using b3tool::service_label;
 // records past it are counted as dropped.
 constexpr std::size_t unsized_trace_windows = 16384;
 
+// The size of one batch: files hashed over the context together and
+// reported in input order. A digest that finishes behind a slower file
+// waits in memory until that file is reported, and a checksum list is
+// read one batch at a time, so these bound what a run holds. At the
+// boundary between two batches the files in flight drain before the next
+// batch starts. A batch ends at batch_max_entries, or once it has
+// batch_min_entries and its digests take batch_hex_bytes of hex.
+constexpr std::size_t batch_max_entries = 4096;
+constexpr std::size_t batch_min_entries = 64;
+constexpr std::size_t batch_hex_bytes = std::size_t{64} << 20;
+
 // The size of standard input if it is a regular file (a redirect), or
 // nothing for a pipe, a terminal or a device.
 std::optional<std::uint64_t> stdin_file_size() noexcept {
@@ -298,14 +309,26 @@ class engine {
            std::all_of(files.begin(), files.end(), is_path);
   }
 
+  // Whether a batch of `entries` files whose digests take `hex_bytes` of
+  // hex in all is as large as one may be. A traced run is one batch: its
+  // window records name a file by its index within the batch.
+  [[nodiscard]] bool batch_full(std::size_t entries,
+                                std::size_t hex_bytes) const noexcept {
+    if (opts_.io.trace != nullptr) {
+      return false;
+    }
+    return entries >= batch_max_entries ||
+           (entries >= batch_min_entries && hex_bytes >= batch_hex_bytes);
+  }
+
   // Several files over one context, a bounded number in flight at a
   // time, each outcome reported as its file completes and in input order.
   //
   // The gain over calling hash_hex() per file is the arena. The blocking
   // path allocates windows * window_bytes per call, takes the page faults
   // of its first pass over it, and lets no two files overlap. Here one
-  // allocation serves every file, faults in once, and several files are
-  // in flight at once.
+  // allocation serves every batch of the run, faults in once, and several
+  // files are in flight at once.
   //
   // A file that fails carries its message instead of a digest, so one bad
   // file does not end the run. report(index, result) says whether that
@@ -313,13 +336,9 @@ class engine {
   // throws ends the run instead: it is stopped, counted as a failure, and
   // left to main()'s check of stdout to report.
   template <class Report>
-  bool run_batch(const std::vector<std::string>& files,
-                const std::vector<std::size_t>& out_lens, Report report) {
-    blake3pp::async::io_context ctx({.window_bytes = opts_.io.window_bytes,
-                                     .queue_depth = opts_.io.queue_depth,
-                                     .direct_io = opts_.io.direct_io,
-                                     .offload_submit = opts_.io.offload_submit,
-                                     .ioring = opts_.io.ioring});
+  bool run_batch(std::span<const std::string> files,
+                 std::span<const std::size_t> out_lens, Report report) {
+    blake3pp::async::io_context& ctx = context();
     const std::vector<std::filesystem::path> paths(files.begin(), files.end());
     std::vector<std::optional<result>> out(files.size());
     std::size_t next = 0;  // the next outcome to report
@@ -364,19 +383,39 @@ class engine {
     return failed || write_failed;
   }
 
-  // The batch behind the printing path: one line per file. True when a
-  // file failed.
+  // The batches behind the printing path: one line per file. True when a
+  // file failed. A failed write to stdout ends the run after its batch.
   bool hash_many(const std::vector<std::string>& files, std::size_t out_len) {
-    return run_batch(files, std::vector<std::size_t>(files.size(), out_len),
-                     [&](std::size_t i, const result& r) {
-                       return report_digest(files[i], r);
-                     });
+    bool failed = false;
+    const std::span<const std::string> all{files};
+    // Hex per digest, held at the budget: only reaching it matters, and
+    // --length is not bounded.
+    const std::size_t hex =
+        out_len > batch_hex_bytes / 2 ? batch_hex_bytes : 2 * out_len;
+    for (std::size_t begin = 0;
+         begin < all.size() && std::ferror(stdout) == 0;) {
+      std::size_t n = 1;
+      std::size_t batch_hex = hex;
+      while (begin + n < all.size() && !batch_full(n, batch_hex)) {
+        ++n;
+        batch_hex = std::min(batch_hex + hex, batch_hex_bytes);
+      }
+      const std::span<const std::string> batch = all.subspan(begin, n);
+      if (run_batch(batch, std::vector<std::size_t>(n, out_len),
+                    [&](std::size_t i, const result& r) {
+                      return report_digest(batch[i], r);
+                    })) {
+        failed = true;
+      }
+      begin += n;
+    }
+    return failed;
   }
 
-  // The batch behind --check: each file's digest taken to the length of
+  // One batch behind --check: each file's digest taken to the length of
   // the hex it is compared against. Failures go into counts.
-  void verify_many(const std::vector<std::string>& files,
-                   const std::vector<std::string>& expected,
+  void verify_many(std::span<const std::string> files,
+                   std::span<const std::string> expected,
                    check_counts& counts) {
     std::vector<std::size_t> out_lens(files.size());
     for (std::size_t i = 0; i < files.size(); ++i) {
@@ -458,8 +497,22 @@ class engine {
     }
   }
 
+  // The context every batch of the run shares, built on the first one.
+  blake3pp::async::io_context& context() {
+    if (!ctx_) {
+      ctx_.emplace(blake3pp::async::io_context_options{
+          .window_bytes = opts_.io.window_bytes,
+          .queue_depth = opts_.io.queue_depth,
+          .direct_io = opts_.io.direct_io,
+          .offload_submit = opts_.io.offload_submit,
+          .ioring = opts_.io.ioring});
+    }
+    return *ctx_;
+  }
+
   options opts_;
   b3tool::compute_pool pool_;
+  std::optional<blake3pp::async::io_context> ctx_;
   blake3pp::stream_report stream_{};
   std::chrono::nanoseconds wall_{};
   bool pipelined_ = false;
@@ -569,15 +622,42 @@ void report_read_diagnosis(const blake3pp::diagnosis& r, unsigned threads,
 // digest length. Empty lines and lines starting with '#' are skipped, and
 // one trailing carriage return is dropped from every line.
 //
-// The list is read first, then the files are hashed: with a compute pool
-// and more than one file they go through one context together, as on the
-// printing path. Malformed lines are reported as the list is read, so
-// they print before the results. A read error on the list, and a list
-// without one well-formed line, are reported and counted in bad_lists.
+// The list is read one batch at a time (batch_full), and each batch is
+// hashed before the next is read: with a compute pool and more than one
+// file it goes through the run's context, as on the printing path.
+// Malformed lines are reported as the list is read, so each prints
+// before the results of the entries after it. A read error on the list,
+// and a list without one well-formed line, are reported and counted in
+// bad_lists.
 void run_check(engine& eng, std::istream& in, std::string_view list_name,
                check_counts& counts) {
   std::vector<std::string> names;
   std::vector<std::string> expected;
+  std::size_t hex_bytes = 0;
+  std::uint64_t listed = 0;
+  // Verifies the entries read so far and clears them. False once stdout
+  // has failed.
+  const auto verify = [&] {
+    if (eng.can_batch(names)) {
+      eng.verify_many(names, expected, counts);
+    } else {
+      // A failed read is the file's and the run goes on; a failed write
+      // is stdout's, which ends the list and is left to main() to report.
+      for (std::size_t i = 0; i < names.size(); ++i) {
+        const result r = eng.hash_result(names[i], expected[i].size() / 2);
+        try {
+          report_check(names[i], expected[i], r, counts);
+        } catch (const std::system_error&) {
+          break;
+        }
+      }
+    }
+    names.clear();
+    expected.clear();
+    hex_bytes = 0;
+    return std::ferror(stdout) == 0;
+  };
+
   std::string line;
   for (std::uint64_t line_no = 1; std::getline(in, line); ++line_no) {
     const std::optional<std::string_view> entry = list_entry(line);
@@ -590,33 +670,23 @@ void run_check(engine& eng, std::istream& in, std::string_view list_name,
       counts.malformed++;
       continue;
     }
+    hex_bytes += parsed->hex.size();
     names.push_back(std::move(parsed->name));
     expected.push_back(std::move(parsed->hex));
+    ++listed;
+    if (eng.batch_full(names.size(), hex_bytes) && !verify()) {
+      return;
+    }
   }
   if (in.bad() || !in.eof()) {
     println(stderr, "blake3ppsum: {}: read error", list_name);
     counts.bad_lists++;
-  } else if (names.empty()) {
+  } else if (listed == 0) {
     println(stderr, "blake3ppsum: {}: no properly formatted checksum lines found",
             list_name);
     counts.bad_lists++;
   }
-
-  if (eng.can_batch(names)) {
-    eng.verify_many(names, expected, counts);
-    return;
-  }
-
-  // A failed read is the file's and the run goes on; a failed write is
-  // stdout's, which ends the list and is left to main() to report.
-  for (std::size_t i = 0; i < names.size(); ++i) {
-    const result r = eng.hash_result(names[i], expected[i].size() / 2);
-    try {
-      report_check(names[i], expected[i], r, counts);
-    } catch (const std::system_error&) {
-      return;
-    }
-  }
+  verify();
 }
 
 // --check over every list: each list's verdicts, then the closing summary.

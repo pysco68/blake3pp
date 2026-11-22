@@ -794,6 +794,46 @@ elseif(CASE STREQUAL "sum_batch_release")
     message(FATAL_ERROR "1024 files at --length 1 MiB in 2 GiB: exit ${r}: ${err}")
   endif()
 
+elseif(CASE STREQUAL "batch_boundary")
+  # More files than one batch takes (batch_max_entries, 4096): the lines
+  # across the boundary come out in input order and match the per-file
+  # path, and --check counts across it. The names are five characters, so
+  # the command line stays under Windows' 32 KiB.
+  set(names "")
+  foreach(i RANGE 1000 5099)
+    file(WRITE "${WORK}/f${i}" "${i}\n")
+    list(APPEND names "f${i}")
+  endforeach()
+  run_sum(batched r1 ARGS ${names})
+  run_sum(single r2 ARGS --threads 1 ${names})
+  if(NOT r1 EQUAL 0 OR NOT r2 EQUAL 0 OR NOT batched STREQUAL single)
+    message(FATAL_ERROR "4100 files: batched (exit ${r1}) and per-file "
+            "(exit ${r2}) output differ")
+  endif()
+  string(REGEX MATCHALL "\n" lines "${batched}")
+  list(LENGTH lines n)
+  if(NOT n EQUAL 4100)
+    message(FATAL_ERROR "4100 files printed ${n} lines")
+  endif()
+  # The list again, with a malformed line and a wrong digest past the
+  # first batch: f5098's line carries f5099's digest.
+  string(REGEX MATCH "([0-9a-f]+)  f5099\r?\n" m "${batched}")
+  set(other "${CMAKE_MATCH_1}")
+  string(REGEX REPLACE "[0-9a-f]+  f5098\r?\n" "not a checksum line\n${other}  f5098\n"
+         list "${batched}")
+  file(WRITE "${WORK}/list" "${list}")
+  run_sum(out r ARGS --check list ERR_VAR err)
+  string(REGEX MATCHALL ": OK\r?\n" ok "${out}")
+  list(LENGTH ok n_ok)
+  if(NOT r EQUAL 1 OR NOT n_ok EQUAL 4099
+     OR NOT out MATCHES "f5098: FAILED\r?\n"
+     OR NOT err MATCHES "list:4099: malformed line"
+     OR NOT err MATCHES "1 line is improperly formatted"
+     OR NOT err MATCHES "1 computed checksum did NOT match")
+    message(FATAL_ERROR "--check over 4100 entries: exit ${r}, ${n_ok} OK; "
+            "stderr: ${err}")
+  endif()
+
 elseif(CASE STREQUAL "trace_write_failure")
   # A trace that cannot be written is reported and fails the run, also
   # when it is small enough that nothing reaches the file before the
