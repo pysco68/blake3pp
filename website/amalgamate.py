@@ -62,11 +62,17 @@ SELECT = """
 SUPPORT = ["src/blake3pp.cpp", "src/dispatch/dispatch.cpp",
            "src/dispatch/cpu_detect_x86.cpp", "src/diagnosis.cpp",
            "src/io/file_reader.cpp", "src/io/io_engines.cpp",
-           "src/io/stream_reader.cpp", "src/io_hash.cpp"]
+           "src/io/stream_reader.cpp",
+           # The compiled driver the scheduler-taking file overloads and
+           # update_stream() open their files through; provider-free, so
+           # it is pasted whether or not the parallel half is.
+           "src/io/io_driver.cpp", "src/io_hash.cpp", "src/trace.cpp"]
 PUBLIC = ["include/blake3pp/detail/contract.hpp",
           "include/blake3pp/dispatch.hpp", "include/blake3pp/core.hpp",
           "include/blake3pp/trace.hpp",
+          "include/blake3pp/detail/current_cpu.hpp",
           "include/blake3pp/detail/drivers/driver.hpp",
+          "include/blake3pp/detail/drivers/io_driver.hpp",
           "include/blake3pp/detail/plan/io_geometry.hpp",
           # Provider-free; io.hpp's plan_file() returns one.
           "include/blake3pp/detail/plan/pipeline_plan.hpp",
@@ -104,6 +110,31 @@ OMIT = {"src/io_hash.cpp": [("file_io_probe probe_file_io(",
                              "probe_file_io(): it needs the file pipeline's "
                              "plan and io_driver, which this file does "
                              "not carry")]}
+
+
+LIB_INCLUDE = re.compile(r'^#include <(blake3pp/[^>]+\.hpp)>', re.M)
+
+
+def header_closure(roots, done):
+    """The library headers `roots` include, transitively, each after the
+    headers it includes and none of them in `done`, which is updated.
+
+    The parallel block is pasted from this rather than from a list, so a
+    header that gains an include cannot leave the file without it.
+    """
+    order = []
+
+    def visit(rel):
+        if rel in done:
+            return
+        done.add(rel)
+        for dep in LIB_INCLUDE.findall((REPO / rel).read_text()):
+            visit("include/" + dep)
+        order.append(rel)
+
+    for r in roots:
+        visit(r)
+    return order
 
 
 def drop_definition(text, head, why):
@@ -360,11 +391,14 @@ def main():
         text = re.sub(r'#include "kernel/kernel.hpp"[^\n]*\n', "", text)
         out.append(text)
     # The multi-core half, when the reader selected beman.execution in
-    # Compiler Explorer's library list. Header-only, so it only has to be
-    # reachable; nothing else in this file depends on it.
-    # parallel.hpp, then the file overloads that need both it and io.hpp.
+    # Compiler Explorer's library list: parallel.hpp, then the file
+    # overloads that need both it and io.hpp, each after the library
+    # headers it includes that PUBLIC did not paste (the provider bridge,
+    # the pipeline, the plan). These are headers; the compiled code they
+    # call, the io_driver, is in SUPPORT above and is provider-free.
     par = ""
-    for h in ("include/blake3pp/parallel.hpp", "include/blake3pp/parallel_io.hpp"):
+    for h in header_closure(("include/blake3pp/parallel.hpp",
+                             "include/blake3pp/parallel_io.hpp"), set(PUBLIC)):
         text = (REPO / h).read_text().replace("#pragma once", "")
         par += re.sub(r'#include [<"]blake3pp/[^>"]+[>"][^\n]*\n', "", text)
     out.append("""
