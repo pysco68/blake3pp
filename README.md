@@ -218,6 +218,7 @@ consumers can pick granular headers instead:
 | `<blake3pp/parallel.hpp>`    | multi-core `hash()`, `parallel_hasher`, multi-core XOF `fill()` | yes |
 | `<blake3pp/parallel_io.hpp>` | `update_file()`, `hash_file()` and `write_file()` over a scheduler (the two combined) | yes |
 | `<blake3pp/async_io.hpp>`    | EXPERIMENTAL: the same as senders over a context you drive, for many files on one arena | yes |
+| `<blake3pp/async_context.hpp>` | EXPERIMENTAL: `io_context` and its options, without the senders; included by `async_io.hpp` | yes |
 | `<blake3pp/trace.hpp>`       | `trace_buffer`: per-window timing records for `update_file()` | no |
 
 The last column is the one that matters when you install blake3pp rather

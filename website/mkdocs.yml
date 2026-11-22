@@ -86,6 +86,7 @@ nav:
       - core.hpp: reference/core.md
       - io.hpp: reference/io.md
       - async_io.hpp: reference/async_io.md
+      - async_context.hpp: reference/async_context.md
       - parallel.hpp: reference/parallel.md
       - parallel_io.hpp: reference/parallel_io.md
       - parallel_backend.hpp: reference/parallel_backend.md
