@@ -61,8 +61,8 @@ SELECT = """
 # are in the public trace.hpp, and without it each would be a link error.
 SUPPORT = ["src/blake3pp.cpp", "src/dispatch/dispatch.cpp",
            "src/dispatch/cpu_detect_x86.cpp", "src/diagnosis.cpp",
-           "src/io/file_reader.cpp", "src/io/io_engines.cpp",
-           "src/io/stream_reader.cpp",
+           "src/io/file_reader.cpp", "src/io/file_writer.cpp",
+           "src/io/io_engines.cpp", "src/io/stream_reader.cpp",
            # The compiled driver the scheduler-taking file overloads and
            # update_stream() open their files through; provider-free, so
            # it is pasted whether or not the parallel half is.
