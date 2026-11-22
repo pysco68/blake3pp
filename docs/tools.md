@@ -147,6 +147,14 @@ output. One seed always yields the same stream, and `--seek` is O(1), so
 materializing a slice at offset 10 GB costs what a slice at offset 0
 costs.
 
+`--verify FILE` compares a file with the stream instead of writing it,
+so a storage test needs no second copy of its data: the seed, the
+context and `--seek` name the stream, and file byte 0 is stream byte
+`--seek`. It prints `FILE: OK`, or the first offset at which the file
+differs together with that byte's offset in the stream, and exits 1 on
+a difference or a read error. Without `--length` the file's own size is
+checked; with it, a file that is shorter or longer fails.
+
 <!-- generated: blake3ppgen_help_docs --help -->
 ```
 Deterministic seekable byte stream from BLAKE3 extended output.
@@ -167,11 +175,15 @@ OPTIONS:
           --length TEXT [inf]
                               bytes to emit: N, NK/NM/NG/NT, or 'inf'
           --seek TEXT [0]     starting offset in the stream
-          --hex Excludes: --output
+          --hex Excludes: --output --verify
                               emit lowercase hex instead of raw bytes
-          --output TEXT Excludes: --hex
+          --output TEXT Excludes: --hex --verify
                               write to FILE via direct async I/O (io_uring or IOCP where
                               available) instead of stdout
+          --verify TEXT Excludes: --hex --output
+                              compare FILE with the stream instead of writing it: report the
+                              first offset that differs; without --length, check the file's
+                              whole size
           --no-direct Needs: --output
                               with --output: no direct I/O (write through the page cache)
           --no-async Needs: --output

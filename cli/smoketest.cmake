@@ -909,6 +909,58 @@ elseif(CASE STREQUAL "gen_deterministic")
     message(FATAL_ERROR "gen of empty seed != blake3 of empty input: ${g}")
   endif()
 
+elseif(CASE STREQUAL "gen_verify")
+  # --verify compares a file with the stream from --seek on. Here the
+  # file holds 5 MiB + 7 bytes of it and then another seed's bytes, so
+  # the first difference is past the first 4 MiB chunk; a --length the
+  # file is shorter or longer than fails too, on the parallel and the
+  # sequential fill.
+  run_gen(ARGS --seed v --seek 100 --length 5242887 --output "${WORK}/head"
+    RESULT_VARIABLE r1)
+  run_gen(ARGS --seed w --length 4194297 --output "${WORK}/tail"
+    RESULT_VARIABLE r2)
+  run_gen(ARGS --seed v --seek 100 --length 9M --output "${WORK}/good"
+    RESULT_VARIABLE r3)
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E cat "${WORK}/head" "${WORK}/tail"
+    OUTPUT_FILE "${WORK}/bad" RESULT_VARIABLE r4)
+  if(NOT r1 EQUAL 0 OR NOT r2 EQUAL 0 OR NOT r3 EQUAL 0 OR NOT r4 EQUAL 0)
+    message(FATAL_ERROR "gen_verify: writing the files failed")
+  endif()
+  foreach(threads 4 1)
+    set(t --threads ${threads})
+    foreach(len "" "--length;9M")
+      run_gen(ARGS ${t} --seed v --seek 100 ${len} --verify good
+        WORKING_DIRECTORY "${WORK}" OUTPUT_VARIABLE out RESULT_VARIABLE r)
+      if(NOT r EQUAL 0 OR NOT out MATCHES "^good: OK\r?\n$")
+        message(FATAL_ERROR "--verify of a good file (${t} ${len}): exit ${r}: ${out}")
+      endif()
+    endforeach()
+    run_gen(ARGS ${t} --seed v --seek 100 --verify bad
+      WORKING_DIRECTORY "${WORK}" OUTPUT_VARIABLE out RESULT_VARIABLE r)
+    if(NOT r EQUAL 1 OR NOT out MATCHES
+       "^bad: FAILED at offset 5242887 \\(stream offset 5242987\\)\r?\n$")
+      message(FATAL_ERROR "--verify of a bad file (${t}): exit ${r}: ${out}")
+    endif()
+  endforeach()
+  run_gen(ARGS --seed v --seek 100 --length 10M --verify good
+    WORKING_DIRECTORY "${WORK}" OUTPUT_VARIABLE out RESULT_VARIABLE r)
+  if(NOT r EQUAL 1 OR NOT out MATCHES "^good: FAILED, ends at offset 9437184 of 10485760\r?\n$")
+    message(FATAL_ERROR "--verify of a short file: exit ${r}: ${out}")
+  endif()
+  run_gen(ARGS --seed v --seek 100 --length 8M --verify good
+    WORKING_DIRECTORY "${WORK}" OUTPUT_VARIABLE out RESULT_VARIABLE r)
+  if(NOT r EQUAL 1 OR NOT out MATCHES "^good: FAILED, longer than 8388608 bytes\r?\n$")
+    message(FATAL_ERROR "--verify of a long file: exit ${r}: ${out}")
+  endif()
+  expect_refused("${GEN}" "--verify of a file that is not there" 1
+    "nofile: cannot read" ARGS --seed v --verify "${WORK}/nofile")
+  expect_refused("${GEN}" "--verify with --length inf" 2
+    "--verify needs a finite --length" ARGS --seed v --length inf --verify "${WORK}/good")
+  expect_refused("${GEN}" "--verify with --output" 2 "excludes"
+    ARGS --seed v --length 1 --output "${WORK}/o" --verify "${WORK}/good")
+  expect_refused("${GEN}" "--verify with --hex" 2 "excludes"
+    ARGS --seed v --hex --verify "${WORK}/good")
+
 elseif(CASE STREQUAL "gen_seek")
   # O(1) seek: a slice at an offset equals that region of the full stream.
   run_gen(ARGS --seed smoke --length 148 --hex

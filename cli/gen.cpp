@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <exception>
+#include <filesystem>
 #include <format>
 #include <limits>
 #include <optional>
@@ -40,6 +41,7 @@
 #include <blake3pp/parallel_io.hpp>
 
 #include "diagnosis_report.hpp"
+#include "input_file.hpp"
 #include "tool_common.hpp"
 #include "trace_json.hpp"
 
@@ -191,6 +193,80 @@ int write_failed() {
   return b3tool::exit_failure;
 }
 
+// --verify: compares FILE with the stream from its current position, a
+// chunk at a time, and prints one verdict line: OK, the first offset at
+// which the file differs (with that byte's offset in the stream), or
+// where the file ends short of `length` or runs past it. With no length
+// the file's own size is checked. Exit 0 when the file holds exactly the
+// stream, 1 when it does not or cannot be read.
+template <class Fill>
+int verify_file(const std::string& path, std::optional<std::uint64_t> length,
+                std::uint64_t seek, std::size_t chunk, Fill&& fill) {
+  b3cli::input_file in;
+  std::error_code ec;
+  const std::uintmax_t size = std::filesystem::file_size(path, ec);
+  if (!ec && !in.open(path)) {
+    ec = in.error();
+  }
+  if (ec) {
+    println(stderr, "blake3ppgen: {}: cannot read: {}", path, ec.message());
+    return b3tool::exit_failure;
+  }
+  const std::uint64_t want = length ? *length : size;
+  // BLAKE3's output is at most 2^64 - 1 bytes.
+  if (want > std::numeric_limits<std::uint64_t>::max() - seek) {
+    println(stderr, "blake3ppgen: --seek {} with {} bytes runs past the end "
+            "of BLAKE3's output", seek, want);
+    return b3tool::exit_usage;
+  }
+  std::vector<std::byte> expected(chunk);
+  std::vector<std::byte> got(chunk);
+  for (std::uint64_t at = 0; at < want;) {
+    const std::size_t n = static_cast<std::size_t>(
+        std::min<std::uint64_t>(chunk, want - at));
+    const std::size_t read = in.read(std::span{got}.first(n));
+    if (read < n && in.error()) {
+      println(stderr, "blake3ppgen: {}: read error at offset {}: {}", path,
+              at + read, in.error().message());
+      return b3tool::exit_failure;
+    }
+    const std::span<const std::byte> file_bytes = std::span{got}.first(read);
+    const std::span<std::byte> stream_bytes = std::span{expected}.first(n);
+    fill(stream_bytes);
+    const auto diff = std::ranges::mismatch(file_bytes, stream_bytes);
+    if (diff.in1 != file_bytes.end()) {
+      const std::uint64_t off =
+          at + static_cast<std::uint64_t>(diff.in1 - file_bytes.begin());
+      println(stdout, "{}: FAILED at offset {} (stream offset {})", path, off,
+              seek + off);
+      return b3tool::exit_failure;
+    }
+    if (read < n) {
+      println(stdout, "{}: FAILED, ends at offset {} of {}", path, at + read,
+              want);
+      return b3tool::exit_failure;
+    }
+    at += n;
+  }
+  if (length) {
+    // One byte past the length: the file is longer, ends here, or fails
+    // to read, which is not the same as ending.
+    std::byte extra;
+    const std::size_t more = in.read(std::span{&extra, 1});
+    if (in.error()) {
+      println(stderr, "blake3ppgen: {}: read error at offset {}: {}", path,
+              want, in.error().message());
+      return b3tool::exit_failure;
+    }
+    if (more != 0) {
+      println(stdout, "{}: FAILED, longer than {} bytes", path, want);
+      return b3tool::exit_failure;
+    }
+  }
+  println(stdout, "{}: OK", path);
+  return 0;
+}
+
 int run_main(int argc, char** argv) {
   b3tool::tool_startup();
   std::string seed;
@@ -199,6 +275,7 @@ int run_main(int argc, char** argv) {
   std::string length_text = "inf";
   std::string seek_text = "0";
   std::string output = "-";
+  std::string verify;
   bool hex = false;
   bool no_direct = false;
   bool no_async = false;
@@ -233,6 +310,8 @@ int run_main(int argc, char** argv) {
   auto* output_opt = app.add_option("--output", output, "write to FILE via direct async I/O (io_uring or IOCP where available) instead of stdout");
   hex_flag->excludes(output_opt);
   output_opt->excludes(hex_flag);
+  app.add_option("--verify", verify, "compare FILE with the stream instead of writing it: report the first offset that differs; without --length, check the file's whole size")
+      ->excludes(output_opt)->excludes(hex_flag);
 
   app.add_flag("--no-direct", no_direct, "with --output: no direct I/O (write through the page cache)")->needs(output_opt);
   app.add_flag("--no-async", no_async, std::format("with --output: write synchronously ({})", b3tool::no_async_note(blake3pp::io_direction::write)))->needs(output_opt);
@@ -265,6 +344,10 @@ int run_main(int argc, char** argv) {
     seek = *seek_to;
   } catch (const std::exception& e) {
     println(stderr, "blake3ppgen: {}", e.what());
+    return b3tool::exit_usage;
+  }
+  if (!verify.empty() && app.count("--length") != 0 && !length) {
+    println(stderr, "blake3ppgen: --verify needs a finite --length");
     return b3tool::exit_usage;
   }
   budget remaining(length);
@@ -318,6 +401,10 @@ int run_main(int argc, char** argv) {
       blake3pp::fill(stream, out);
     }
   };
+
+  if (!verify.empty()) {
+    return verify_file(verify, length, seek, parallel_buffer, fill);
+  }
 
   // The write options both file sinks start from; each sets its own
   // window, depth and trace.
