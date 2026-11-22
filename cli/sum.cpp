@@ -802,7 +802,13 @@ int run_main(int argc, char** argv) {
   app.add_flag("--diag", o.diag, "report on stderr which side limited the run (the hash, the device, or the window arena between them); one FILE or '-', on the pipelined path");
   app.add_option("files", o.files, "files to hash (or checksum lists)");
 
-  CLI11_PARSE(app, argc, argv);
+  // CLI11 exits with a code of its own per error type; a wrong invocation
+  // exits exit_usage like every other, and --help and --version exit 0.
+  try {
+    app.parse(argc, argv);
+  } catch (const CLI::ParseError& e) {
+    return app.exit(e) == 0 ? 0 : b3tool::exit_usage;
+  }
 
   o.io.direct_io = !no_direct;
   o.io.async = !no_async;

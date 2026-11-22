@@ -106,11 +106,11 @@ void println(std::FILE* stream, std::format_string<Args...> fmt,
 }
 #endif
 
-// Exit status convention shared by the tools, after the coreutils
-// checksum programs: 1 when the work itself failed (a file could not be
-// read, a checksum did not match), 2 when the invocation was wrong
-// (unusable option values, an input that cannot be opened before any
-// work starts).
+// Exit status convention of blake3ppsum and blake3ppgen, after the
+// coreutils checksum programs: 1 when the work itself failed (a file
+// could not be read, a checksum did not match), 2 when the invocation
+// was wrong (unusable option values, an input that cannot be opened
+// before any work starts). The bench programs keep CLI11's own codes.
 inline constexpr int exit_failure = 1;
 inline constexpr int exit_usage = 2;
 

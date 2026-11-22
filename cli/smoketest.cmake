@@ -904,8 +904,9 @@ elseif(CASE STREQUAL "gen_output")
 
 elseif(CASE STREQUAL "sum_errors")
   # The failure paths: a missing input, a --check list with comments,
-  # a malformed line and a missing file, a missing list, and the one
-  # usage error (key and data both on stdin).
+  # a malformed line and a missing file, a missing list, and the usage
+  # errors, which exit 2 whether the tool or its option parser finds
+  # them.
   expect_refused("${SUM}" "a missing input" 1 "blake3ppsum: missing.bin: "
     ARGS missing.bin)
   file(WRITE "${WORK}/f" "hello blake3pp")
@@ -924,6 +925,13 @@ elseif(CASE STREQUAL "sum_errors")
   expect_refused("${SUM}" "key and data both on stdin" 2
     "with the key on stdin, data must come from files"
     ARGS --keyed - - STDIN "${WORK}/f")
+  expect_refused("${SUM}" "an unknown option" 2 "--bogus" ARGS --bogus f)
+  expect_refused("${SUM}" "--trace-agents without --trace" 2
+    "--trace-agents requires --trace" ARGS --trace-agents f)
+  expect_refused("${SUM}" "--keyed with --derive-key" 2
+    "--keyed excludes --derive-key" ARGS --keyed k --derive-key c f)
+  expect_refused("${SUM}" "--threads 0" 2 "--threads: must be at least 1"
+    ARGS --threads 0 f)
 
 elseif(CASE STREQUAL "key_forms")
   # A 32-byte raw key equals its 64-hex spelling; the key may come from
@@ -977,10 +985,10 @@ elseif(CASE STREQUAL "gen_errors")
     message(FATAL_ERROR "--length 1K is not 1024 bytes")
   endif()
   # Each refused for its own reason, and before any output: the tool's
-  # usage errors exit 2, CLI11's validators 105, and an output that cannot
-  # be opened 1. A negative size is refused rather than taken as 2^64-1
-  # bytes, and a suffix whose multiplication overflows 64 bits, or a
-  # --window whose byte count overflows size_t, is refused too.
+  # usage errors exit 2, those of the option parser too, and an output
+  # that cannot be opened 1. A negative size is refused rather than taken
+  # as 2^64-1 bytes, and a suffix whose multiplication overflows 64 bits,
+  # or a --window whose byte count overflows size_t, is refused too.
   expect_refused("${GEN}" "a bad size suffix" 2 "size: unknown unit suffix"
     ARGS --seed s --length 12X)
   expect_refused("${GEN}" "a size that is not a number" 2 "size: malformed size"
@@ -998,13 +1006,13 @@ elseif(CASE STREQUAL "gen_errors")
     ARGS --seed s --length 16777216T)
   expect_refused("${GEN}" "a negative --seek" 2 "size: malformed size"
     ARGS --seed s --seek -5)
-  expect_refused("${GEN}" "a --window past size_t" 105
+  expect_refused("${GEN}" "a --window past size_t" 2
     "--window: must be a positive number of MiB"
     ARGS --seed s --length 16 --output "${WORK}/window.bin"
          --window 17592186044416)
   # --window counts MiB from 1: 0 is refused by the option's validator,
   # not taken as the default.
-  expect_refused("${GEN}" "--window 0" 105
+  expect_refused("${GEN}" "--window 0" 2
     "--window: must be a positive number of MiB"
     ARGS --seed s --length 16 --output "${WORK}/w0.bin" --window 0)
 

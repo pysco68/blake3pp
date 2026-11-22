@@ -246,7 +246,13 @@ int run_main(int argc, char** argv) {
   app.add_option("--qd", qd, "with --output: write buffers in flight (default: one per generator thread with --length and more than one thread, otherwise 2; the writer clamps it to its range)")->needs(output_opt);
   app.add_flag("-v,--verbose", verbose, "report the engaged write backend on stderr");
   app.add_option("--threads", threads, "generator threads (1 = sequential; default: all)")->check(b3tool::at_least_one_thread)->default_str(b3tool::threads_default_str());
-  CLI11_PARSE(app, argc, argv);
+  // CLI11 exits with a code of its own per error type; a wrong invocation
+  // exits exit_usage like every other, and --help and --version exit 0.
+  try {
+    app.parse(argc, argv);
+  } catch (const CLI::ParseError& e) {
+    return app.exit(e) == 0 ? 0 : b3tool::exit_usage;
+  }
 
   std::optional<std::uint64_t> length;
   std::uint64_t seek = 0;
