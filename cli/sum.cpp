@@ -90,10 +90,18 @@ std::optional<std::uint64_t> stdin_file_size() noexcept {
   return static_cast<std::uint64_t>(st.st_size);
 }
 
+// What --check prints, from --quiet, --status and --ignore-missing.
+struct check_policy {
+  bool quiet = false;           // no OK lines
+  bool status = false;          // no verdict lines, line warnings or summary
+  bool ignore_missing = false;  // a file that does not exist is skipped
+};
+
 struct options {
   blake3pp::hash_file_options io;
   unsigned threads = b3tool::default_threads();
   bool check = false;
+  check_policy policy;  // --quiet, --status, --ignore-missing
   std::size_t out_len = blake3pp::digest_size;
   std::string key_file;        // --keyed: path to 32 raw bytes or 64 hex
   std::string derive_context;  // --derive-key
@@ -150,10 +158,13 @@ std::array<std::byte, blake3pp::key_size> load_key(const std::string& source) {
   throw std::runtime_error("key must be exactly 32 raw bytes or 64 hex characters");
 }
 
-// One file's outcome: a digest, or why there is none.
+// One file's outcome: a digest, or why there is none. `code` is set when
+// the reason is an error code, so a file that does not exist can be told
+// from one that could not be read.
 struct result {
   std::string hex;
   std::string error;
+  std::error_code code{};
 };
 
 // Whether a name converts to a std::filesystem::path. On Windows the
@@ -182,9 +193,11 @@ struct check_counts {
   std::uint64_t unreadable = 0;  // listed files that could not be read
   std::uint64_t mismatched = 0;  // files whose digest differs from the
                                  // listed one
-  std::uint64_t bad_lists = 0;   // lists that could not be read or hold no
-                                 // well-formed line, each reported on its
-                                 // own
+  std::uint64_t bad_lists = 0;   // lists that could not be read, hold no
+                                 // well-formed line, or under
+                                 // --ignore-missing verified no file; each
+                                 // reported on its own
+  std::uint64_t verified = 0;    // files hashed and compared
 
   [[nodiscard]] bool failed() const noexcept {
     return malformed != 0 || unreadable != 0 || mismatched != 0 ||
@@ -194,22 +207,35 @@ struct check_counts {
 
 // One listed file's verdict under --check, printed and counted the same
 // way whichever path hashed it: why the file could not be read, on
-// stderr, then the line for it on stdout. Returns whether it passed. A
-// failed write to stdout throws std::system_error, which the caller
-// turns into the end of the run.
+// stderr, then the line for it on stdout. --status prints no verdict
+// line and --quiet no OK line; why a file could not be read is printed
+// either way. With --ignore-missing a file that does not exist is
+// skipped: no line and no count. Returns whether it passed. A failed
+// write to stdout throws std::system_error, which the caller turns into
+// the end of the run.
 bool report_check(const std::string& name, const std::string& expected,
-                  const result& r, check_counts& counts) {
+                  const result& r, const check_policy& policy,
+                  check_counts& counts) {
   const line_name n = escape_name(name);
   if (!r.error.empty()) {
-    println(stderr, "blake3ppsum: {}: {}", name, r.error);
-    println(stdout, "{}{}: FAILED open or read", n.prefix, n.text);
+    if (policy.ignore_missing &&
+        r.code == std::errc::no_such_file_or_directory) {
+      return true;
+    }
     counts.unreadable++;
+    println(stderr, "blake3ppsum: {}: {}", name, r.error);
+    if (!policy.status) {
+      println(stdout, "{}{}: FAILED open or read", n.prefix, n.text);
+    }
     return false;
   }
   const bool ok = r.hex == expected;
-  println(stdout, "{}{}: {}", n.prefix, n.text, ok ? "OK" : "FAILED");
+  counts.verified++;
   if (!ok) {
     counts.mismatched++;
+  }
+  if (!policy.status && !(ok && policy.quiet)) {
+    println(stdout, "{}{}: {}", n.prefix, n.text, ok ? "OK" : "FAILED");
   }
   return ok;
 }
@@ -276,6 +302,9 @@ class engine {
     result r;
     try {
       r.hex = hash_hex(path, out_len);
+    } catch (const std::system_error& e) {
+      r.error = e.what();
+      r.code = e.code();
     } catch (const std::exception& e) {
       r.error = e.what();
     }
@@ -416,13 +445,13 @@ class engine {
   // the hex it is compared against. Failures go into counts.
   void verify_many(std::span<const std::string> files,
                    std::span<const std::string> expected,
-                   check_counts& counts) {
+                   const check_policy& policy, check_counts& counts) {
     std::vector<std::size_t> out_lens(files.size());
     for (std::size_t i = 0; i < files.size(); ++i) {
       out_lens[i] = expected[i].size() / 2;
     }
     run_batch(files, out_lens, [&](std::size_t i, const result& r) {
-      return report_check(files[i], expected[i], r, counts);
+      return report_check(files[i], expected[i], r, policy, counts);
     });
   }
 
@@ -435,11 +464,15 @@ class engine {
         r.hex = hex_of(h, out_len);
       } else if (o.error) {
         r.error = o.error.message();
+        r.code = o.error;
       } else if (o.stopped) {
         r.error = "cancelled";
       } else {
         std::rethrow_exception(o.exception);
       }
+    } catch (const std::system_error& e) {
+      r.error = e.what();
+      r.code = e.code();
     } catch (const std::exception& e) {
       r.error = e.what();
     } catch (...) {
@@ -626,11 +659,13 @@ void report_read_diagnosis(const blake3pp::diagnosis& r, unsigned threads,
 // hashed before the next is read: with a compute pool and more than one
 // file it goes through the run's context, as on the printing path.
 // Malformed lines are reported as the list is read, so each prints
-// before the results of the entries after it. A read error on the list,
-// and a list without one well-formed line, are reported and counted in
-// bad_lists.
+// before the results of the entries after it; --status leaves them out.
+// A read error on the list, a list without one well-formed line, and
+// under --ignore-missing a list none of whose files was verified, are
+// reported and counted in bad_lists.
 void run_check(engine& eng, std::istream& in, std::string_view list_name,
-               check_counts& counts) {
+               const check_policy& policy, check_counts& counts) {
+  const std::uint64_t verified_before = counts.verified;
   std::vector<std::string> names;
   std::vector<std::string> expected;
   std::size_t hex_bytes = 0;
@@ -639,14 +674,14 @@ void run_check(engine& eng, std::istream& in, std::string_view list_name,
   // has failed.
   const auto verify = [&] {
     if (eng.can_batch(names)) {
-      eng.verify_many(names, expected, counts);
+      eng.verify_many(names, expected, policy, counts);
     } else {
       // A failed read is the file's and the run goes on; a failed write
       // is stdout's, which ends the list and is left to main() to report.
       for (std::size_t i = 0; i < names.size(); ++i) {
         const result r = eng.hash_result(names[i], expected[i].size() / 2);
         try {
-          report_check(names[i], expected[i], r, counts);
+          report_check(names[i], expected[i], r, policy, counts);
         } catch (const std::system_error&) {
           break;
         }
@@ -666,7 +701,10 @@ void run_check(engine& eng, std::istream& in, std::string_view list_name,
     }
     std::optional<check_line> parsed = parse_check_line(*entry);
     if (!parsed) {
-      println(stderr, "blake3ppsum: {}:{}: malformed line", list_name, line_no);
+      if (!policy.status) {
+        println(stderr, "blake3ppsum: {}:{}: malformed line", list_name,
+                line_no);
+      }
       counts.malformed++;
       continue;
     }
@@ -686,12 +724,20 @@ void run_check(engine& eng, std::istream& in, std::string_view list_name,
             list_name);
     counts.bad_lists++;
   }
-  verify();
+  if (!verify()) {
+    return;
+  }
+  if (policy.ignore_missing && listed != 0 &&
+      counts.verified == verified_before) {
+    println(stderr, "blake3ppsum: {}: no file was verified", list_name);
+    counts.bad_lists++;
+  }
 }
 
-// --check over every list: each list's verdicts, then the closing summary.
-// True when anything failed.
-bool run_checks(engine& eng, const std::vector<std::string>& lists) {
+// --check over every list: each list's verdicts, then the closing
+// summary, which --status leaves out. True when anything failed.
+bool run_checks(engine& eng, const std::vector<std::string>& lists,
+                const check_policy& policy) {
   check_counts counts;
   for (const auto& f : lists) {
     // A list whose output could not be written ended early; the next one
@@ -700,7 +746,7 @@ bool run_checks(engine& eng, const std::vector<std::string>& lists) {
       break;
     }
     if (f == "-") {
-      run_check(eng, std::cin, "-", counts);
+      run_check(eng, std::cin, "-", policy, counts);
       continue;
     }
     // Binary, as standard input is: the parser drops the carriage return
@@ -711,7 +757,10 @@ bool run_checks(engine& eng, const std::vector<std::string>& lists) {
       counts.bad_lists++;
       continue;
     }
-    run_check(eng, in, f, counts);
+    run_check(eng, in, f, policy, counts);
+  }
+  if (policy.status) {
+    return counts.failed();
   }
   if (counts.malformed > 0) {
     println(stderr, "blake3ppsum: WARNING: {} {} improperly formatted",
@@ -768,7 +817,10 @@ int run_main(int argc, char** argv) {
   app.set_version_flag("--version",
                        [] { return b3tool::version_text("blake3ppsum"); });
 
-  app.add_flag("-c,--check", o.check, "read checksum lines from FILEs and verify them");
+  auto* check_opt = app.add_flag("-c,--check", o.check, "read checksum lines from FILEs and verify them");
+  app.add_flag("--quiet", o.policy.quiet, "with --check: print no line for a file that verified")->needs(check_opt);
+  app.add_flag("--status", o.policy.status, "with --check: print no verdicts or warnings; the exit status says whether everything verified")->needs(check_opt);
+  app.add_flag("--ignore-missing", o.policy.ignore_missing, "with --check: skip listed files that do not exist; a list with no file verified fails")->needs(check_opt);
   auto* keyed = app.add_option("--keyed", o.key_file, "keyed (MAC) mode; FILE holds the 32-byte key as raw bytes or 64 hex chars ('-' reads it from stdin)");
   auto* derive = app.add_option("--derive-key", o.derive_context, "key-derivation mode with this context string");
   keyed->excludes(derive);
@@ -916,7 +968,7 @@ int run_main(int argc, char** argv) {
     // The run itself. Past this point a failure is the work's, not the
     // invocation's: it exits 1, and the trace is written either way.
     try {
-      if (o.check ? run_checks(eng, o.files)
+      if (o.check ? run_checks(eng, o.files, o.policy)
                   : run_digests(eng, o.files, o.out_len)) {
         failed = true;
       }

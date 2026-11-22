@@ -36,6 +36,12 @@ Lines with CRLF endings verify. `--check` reports malformed lines,
 files that could not be read and mismatched digests in separate counts,
 and fails a list that holds no well-formed line.
 
+`--quiet` leaves out the OK lines. `--status` leaves out every verdict
+line and warning, so the exit status alone reports the result; why a
+listed file could not be read is printed either way. `--ignore-missing`
+skips a listed file that does not exist, and fails a list none of whose
+files was verified.
+
 Names are UTF-8 on every platform. On Windows both tools run with UTF-8
 as the process code page (Windows 10 version 1903 and later), so a name
 on the command line or in a list may hold any character, and a list
@@ -57,6 +63,14 @@ OPTIONS:
   -h,     --help              Print this help message and exit
           --version           Display program version information and exit
   -c,     --check             read checksum lines from FILEs and verify them
+          --quiet Needs: --check
+                              with --check: print no line for a file that verified
+          --status Needs: --check
+                              with --check: print no verdicts or warnings; the exit status says
+                              whether everything verified
+          --ignore-missing Needs: --check
+                              with --check: skip listed files that do not exist; a list with no
+                              file verified fails
           --keyed TEXT Excludes: --derive-key
                               keyed (MAC) mode; FILE holds the 32-byte key as raw bytes or 64
                               hex chars ('-' reads it from stdin)

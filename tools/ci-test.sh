@@ -258,7 +258,9 @@ case "${preset}" in
     # routine built with z14 instructions SIGILLs (strtold's wfaxb, which
     # every floating-point CLI11 option reaches).
     if [[ "${preset}" == *zigmusl* ]]; then
-      run_ctest no-vxe "max,vxeh=off"
+      # vxeh2 (z15) goes too: left on without vxeh, qemu warns about it on
+      # stderr, which a test that checks for silence then reads.
+      run_ctest no-vxe "max,vxeh=off,vxeh2=off"
     fi
     # (max,vx=off is NOT a runnable config: Ubuntu's s390x userland
     # baseline is z15, and removing vx kills ld.so before

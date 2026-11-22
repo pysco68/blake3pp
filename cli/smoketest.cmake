@@ -537,6 +537,67 @@ elseif(CASE STREQUAL "check_counts")
     message(FATAL_ERROR "a missing list was not counted (rc=${res}): ${err}")
   endif()
 
+elseif(CASE STREQUAL "check_quiet")
+  # --quiet drops the OK lines, --status every verdict line and warning
+  # but not why a file could not be read, and --ignore-missing skips a
+  # file that does not exist, failing a list in which nothing verified;
+  # on the batched and the sequential path. Each needs --check.
+  string(REPEAT "0" 64 zeros)
+  file(WRITE "${WORK}/a" "a\n")
+  file(WRITE "${WORK}/b" "b\n")
+  run_sum(sums res ARGS a b)
+  file(WRITE "${WORK}/good" "${sums}")
+  file(WRITE "${WORK}/mixed" "${sums}${zeros}  b\n${zeros}  nofile\nnot a line\n")
+  file(WRITE "${WORK}/partial" "${sums}${zeros}  nofile\n")
+  file(WRITE "${WORK}/absent" "${zeros}  nofile\n${zeros}  gone\n")
+  file(WRITE "${WORK}/stray" "not a line\n${zeros}  nofile\n")
+  foreach(threads 4 1)
+    set(t --threads ${threads})
+    run_sum(out res ERR_VAR err ARGS ${t} --check --quiet good)
+    if(NOT res EQUAL 0 OR NOT out STREQUAL "")
+      message(FATAL_ERROR "--quiet, all OK (${t}): rc=${res}, stdout: ${out}")
+    endif()
+    run_sum(out res ERR_VAR err ARGS ${t} --check --status good)
+    if(NOT res EQUAL 0 OR NOT out STREQUAL "" OR NOT err STREQUAL "")
+      message(FATAL_ERROR "--status, all OK (${t}): rc=${res}: ${out} ${err}")
+    endif()
+    run_sum(out res ERR_VAR err ARGS ${t} --check --quiet mixed)
+    if(NOT res EQUAL 1 OR out MATCHES ": OK"
+       OR NOT out MATCHES "(^|\n)b: FAILED\r?\n"
+       OR NOT out MATCHES "(^|\n)nofile: FAILED open or read\r?\n"
+       OR NOT err MATCHES "WARNING: 1 computed checksum did NOT match")
+      message(FATAL_ERROR "--quiet, mixed (${t}): rc=${res}: ${out} ${err}")
+    endif()
+    run_sum(out res ERR_VAR err ARGS ${t} --check --status mixed)
+    if(NOT res EQUAL 1 OR NOT out STREQUAL "" OR NOT err MATCHES "nofile: "
+       OR err MATCHES "malformed|WARNING")
+      message(FATAL_ERROR "--status, mixed (${t}): rc=${res}: ${out} ${err}")
+    endif()
+    run_sum(out res ERR_VAR err ARGS ${t} --check --ignore-missing partial)
+    if(NOT res EQUAL 0 OR NOT out MATCHES "^a: OK\r?\nb: OK\r?\n$"
+       OR NOT err STREQUAL "")
+      message(FATAL_ERROR "--ignore-missing (${t}): rc=${res}: ${out} ${err}")
+    endif()
+    run_sum(out res ERR_VAR err ARGS ${t} --check --ignore-missing absent)
+    if(NOT res EQUAL 1 OR NOT out STREQUAL ""
+       OR NOT err MATCHES "absent: no file was verified")
+      message(FATAL_ERROR "--ignore-missing, nothing verified (${t}): "
+              "rc=${res}: ${out} ${err}")
+    endif()
+    # A malformed line and a missing file: --status drops the line's
+    # warning and keeps the list's error; nothing verified fails it.
+    run_sum(out res ERR_VAR err ARGS ${t} --check --status --ignore-missing stray)
+    if(NOT res EQUAL 1 OR NOT out STREQUAL "" OR err MATCHES "malformed"
+       OR NOT err MATCHES "stray: no file was verified")
+      message(FATAL_ERROR "--status --ignore-missing, malformed and missing "
+              "(${t}): rc=${res}: ${out} ${err}")
+    endif()
+  endforeach()
+  foreach(flag --quiet --status --ignore-missing)
+    expect_refused("${SUM}" "${flag} without --check" 2 "requires --check"
+      ARGS ${flag} a)
+  endforeach()
+
 elseif(CASE STREQUAL "utf8_names")
   # A name no single-byte code page holds (Greek, Latin-1, CJK), given on
   # the command line, opens and comes back in the digest line as its
