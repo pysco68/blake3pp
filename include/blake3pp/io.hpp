@@ -70,9 +70,15 @@ struct file_io_options {
   /// The forms that take a scheduler allocate more. The depth is what the
   /// device sees; the window objects behind it are what the hash pool draws
   /// work from while the device serves the next reads, and on a fast device
-  /// they are worth more than the depth is. Their number follows the
-  /// machine's thread count (detail::read_plan_budget_bytes), and
-  /// docs/pipeline.md carries the measurement.
+  /// they are worth more than the depth is. Their arena follows the
+  /// machine's thread count, not the scheduler's: one window per four
+  /// threads, held between 128 MiB and 2 GiB of windows
+  /// (detail::read_plan_budget_bytes), and at most 256 windows or as many
+  /// as the file has. A pool narrower than the machine gets the same
+  /// arena. A smaller window_bytes shrinks the arena only while the thread
+  /// count puts it above the 128 MiB floor; at the floor it buys more,
+  /// smaller windows within the same 128 MiB. docs/pipeline.md carries the
+  /// measurement.
   unsigned queue_depth = detail::default_queue_depth;
   /// Bypass the page cache where the platform supports it; degrades to
   /// buffered reads where it does not. A file below 512 KiB
