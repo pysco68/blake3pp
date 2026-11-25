@@ -431,11 +431,9 @@ installs. Selecting it there is a checkbox; stdexec would be a build.
 That is a convenience of the venue. A real build should take
 `std::execution` where the standard library ships it.
 
-Under the beman provider `get_parallel_scheduler()` runs on every core,
-whatever thread count a caller asks for. A program chooses otherwise by
-replacing the backend behind it, one definition per program.
-`-DBLAKE3PP_SIZED_PARALLEL_SCHEDULER=ON` builds that replacement as a
-separate target:
+`get_parallel_scheduler()` is process-wide and takes no size. To run it
+on fewer threads than the machine has, size it once, before its first
+use:
 
 ```cpp
 #include <blake3pp/parallel_backend.hpp>   // not in the umbrella header
@@ -444,11 +442,32 @@ blake3pp::size_parallel_scheduler(8);      // once, before first use
 auto d = blake3pp::hash(buf, blake3pp::get_parallel_scheduler());
 ```
 
-The definition lives in `blake3pp::parallel_backend`, which an executable
-links when it wants one. Under the beman provider the option also builds
-beman.execution with its own default backend disabled, leaving a single
-definition of `query_parallel_scheduler_backend()` in the program. The
-scheduler-taking overloads accept any scheduler and need none of this.
+`size_parallel_scheduler()` is defined in `blake3pp::parallel_backend`,
+which `BLAKE3PP_SIZED_PARALLEL_SCHEDULER` builds. What it does depends on
+the provider:
+
+- **beman.execution:** beman's own backend runs on every core and takes
+  no size, and P2079 lets a program replace it, once. The option's
+  default, `auto`, builds blake3pp's replacement and links it into
+  `blake3pp::blake3pp`, and builds beman.execution with its own default
+  backend disabled. Every program then holds one definition of
+  `query_parallel_scheduler_backend()`, and sizing works as it does under
+  stdexec. Unsized, the replacement runs on every core, as beman's own
+  does.
+- **A beman program with a replacement of its own** configures blake3pp
+  with `-DBLAKE3PP_SIZED_PARALLEL_SCHEDULER=OFF`. beman's default backend
+  then stays in, blake3pp ships no replacement, and the program's
+  definition is the one that counts. `size_parallel_scheduler()` does
+  not exist in that build.
+- **stdexec:** the process pool is blake3pp's own. The option is off by
+  default; with `ON`, an executable that links `blake3pp::parallel_backend`
+  can call `size_parallel_scheduler()`, which records the size the pool
+  starts with.
+- **std::execution:** the standard library owns the scheduler, and the
+  option must be off.
+
+The scheduler-taking overloads accept any scheduler and need none of
+this.
 
 ### Which kernel
 

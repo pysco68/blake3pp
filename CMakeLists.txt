@@ -293,11 +293,13 @@ blake3pp_resolve_simd_provider()
 blake3pp_target_link_kernels(blake3pp)
 
 # The sizable process-wide parallel scheduler: one definition per program
-# (P2079 replaceability), so it is a target an executable links rather
-# than part of blake3pp itself. The executables in this repository link it
-# when it exists, which under beman they must, the option having built
-# beman's own default backend out.
-if(BLAKE3PP_SIZED_PARALLEL_SCHEDULER)
+# (P2079 replaceability), in a target of its own. Under beman the option
+# builds beman's own default backend out, so blake3pp::blake3pp links the
+# replacement and every program has its one definition; unsized, it runs
+# on every core, as beman's own does. Under stdexec it only records the
+# size of blake3pp's own process pool, and an executable links it to ask
+# for that. See BLAKE3PP_SIZED_PARALLEL_SCHEDULER in cmake/StdFeatures.cmake.
+if(_blake3pp_sized_parallel_scheduler)
   if(_blake3pp_execution_provider STREQUAL "std")
     message(FATAL_ERROR "blake3pp: BLAKE3PP_SIZED_PARALLEL_SCHEDULER needs "
       "the stdexec or beman provider; no standard library ships "
@@ -307,13 +309,25 @@ if(BLAKE3PP_SIZED_PARALLEL_SCHEDULER)
   add_library(blake3pp::parallel_backend ALIAS blake3pp_parallel_backend)
   target_link_libraries(blake3pp_parallel_backend
     PUBLIC blake3pp::blake3pp
-    PRIVATE blake3pp_warnings)
+    PRIVATE $<BUILD_INTERFACE:blake3pp_warnings>)
   # execution/bulk_chunk.hpp, which it shares with the library.
   target_include_directories(blake3pp_parallel_backend PRIVATE src)
   # Linking it is what tells a consumer's code that --threads can be
   # honoured whatever the provider.
   target_compile_definitions(blake3pp_parallel_backend
     INTERFACE BLAKE3PP_HAS_SIZED_SCHEDULER=1)
+  # Installed as blake3pp::parallel_backend, the alias's name.
+  set_target_properties(blake3pp_parallel_backend PROPERTIES
+    EXPORT_NAME parallel_backend)
+  if(_blake3pp_execution_provider STREQUAL "beman")
+    # beman's headers default the macro to 1, so every compile line that
+    # includes them has to say the default backend is built out. The
+    # backend carries the definition, and blake3pp links the backend, so
+    # it reaches every consumer, the installed ones too.
+    target_compile_definitions(blake3pp_parallel_backend
+      PUBLIC BEMAN_EXECUTION_WITH_DEFAULT_PARALLEL_SCHEDULER_BACKEND=0)
+    target_link_libraries(blake3pp INTERFACE blake3pp_parallel_backend)
+  endif()
 endif()
 
 # What an executable needs in order to use mimalloc as its allocator,
@@ -540,7 +554,11 @@ option(BLAKE3PP_INSTALL "Generate blake3pp install and export rules" ${PROJECT_I
 if(BLAKE3PP_INSTALL)
   include(CMakePackageConfigHelpers)
 
-  install(TARGETS blake3pp
+  set(_blake3pp_installed_targets blake3pp)
+  if(TARGET blake3pp_parallel_backend)
+    list(APPEND _blake3pp_installed_targets blake3pp_parallel_backend)
+  endif()
+  install(TARGETS ${_blake3pp_installed_targets}
     EXPORT blake3ppTargets
     ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
   install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/include/blake3pp"

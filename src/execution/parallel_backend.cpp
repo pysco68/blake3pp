@@ -1,12 +1,13 @@
-// The opt-in sized parallel scheduler (<blake3pp/parallel_backend.hpp>).
+// The sized parallel scheduler (<blake3pp/parallel_backend.hpp>).
 //
 // P2079's scheduler is process-wide and unsized. The only lever the design
 // offers is replacing the backend behind it, once per program, which is
 // what this TU does.
 //
 // It is a separate target for that reason: one definition per program, like
-// a global allocator. A program that never asks for it never links a thread
-// pool.
+// a global allocator. Under beman blake3pp::blake3pp links it, by default
+// (see BLAKE3PP_SIZED_PARALLEL_SCHEDULER in cmake/StdFeatures.cmake); under
+// stdexec an executable links it to size the pool.
 //
 // Per provider:
 //   stdexec - the process pool is ours already; recording the size before
