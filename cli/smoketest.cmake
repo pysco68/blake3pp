@@ -25,8 +25,9 @@ file(MAKE_DIRECTORY "${WORK}")
 # What a smoke test's tools may take of the machine. ctest runs these cases in
 # parallel and each tool defaults to a worker per core, so without a bound a
 # 32-core box runs 32 cases x 32 workers, and the cases spend minutes being
-# descheduled, which reads as a hang. Four exercises the parallel paths. The
-# cases that are about thread counts pass their own.
+# descheduled, which reads as a hang. Four exercises the parallel paths and
+# is the PROCESSORS the tests declare (cli/CMakeLists.txt). The cases that
+# are about thread counts pass their own.
 set(SMOKE_THREADS 4)
 
 # ERR_VAR names a variable to receive stderr, which is where --diag and
@@ -626,7 +627,7 @@ elseif(CASE STREQUAL "digest_forms")
   if(NOT r1 EQUAL 0 OR NOT r2 EQUAL 0 OR NOT slice MATCHES "^${want}\r?\n$")
     message(FATAL_ERROR "--seek 70 --length 100 is not bytes 70-169: ${slice}")
   endif()
-  execute_process(COMMAND ${EMULATOR} "${SUM}" --raw --length 100 a
+  execute_process(COMMAND ${EMULATOR} "${SUM}" --threads ${SMOKE_THREADS} --raw --length 100 a
     WORKING_DIRECTORY "${WORK}" OUTPUT_FILE "${WORK}/raw" RESULT_VARIABLE r)
   file(READ "${WORK}/raw" raw HEX)
   string(SUBSTRING "${full}" 0 200 want)
@@ -1247,7 +1248,7 @@ elseif(CASE STREQUAL "trace_write_failure")
     return()
   endif()
   file(WRITE "${WORK}/a" "a\n")
-  execute_process(COMMAND ${EMULATOR} "${SUM}" --trace /dev/full a
+  execute_process(COMMAND ${EMULATOR} "${SUM}" --threads ${SMOKE_THREADS} --trace /dev/full a
     WORKING_DIRECTORY "${WORK}" OUTPUT_QUIET ERROR_VARIABLE err RESULT_VARIABLE r)
   if(r EQUAL 0 OR NOT err MATCHES "could not write /dev/full")
     message(FATAL_ERROR "blake3ppsum --trace /dev/full: exit ${r}: ${err}")
@@ -1277,7 +1278,7 @@ elseif(CASE STREQUAL "gen_seed_file")
   endif()
   run_gen(ARGS --seed-file "${WORK}/seed" --length 64 --hex --threads 4
     OUTPUT_VARIABLE g RESULT_VARIABLE r3)
-  execute_process(COMMAND ${EMULATOR} "${SUM}" --length 64 "${WORK}/seed"
+  execute_process(COMMAND ${EMULATOR} "${SUM}" --threads ${SMOKE_THREADS} --length 64 "${WORK}/seed"
     OUTPUT_VARIABLE s RESULT_VARIABLE r4)
   string(SUBSTRING "${g}" 0 128 g)
   string(SUBSTRING "${s}" 0 128 s)

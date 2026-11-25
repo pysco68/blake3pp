@@ -481,6 +481,17 @@ else()
     "benchmarks skipped")
 endif()
 
+# What a test that starts a pool of its own asks ctest for. The suites and
+# the tools under test run on four threads (tests/suite_pool.hpp, the CLI
+# smoke tests' --threads 4) where the pool can be bounded: through the sized
+# backend, or stdexec's own pool. Elsewhere the provider's pool takes every
+# core, and such a test runs alone.
+if(TARGET blake3pp_parallel_backend OR _blake3pp_execution_provider STREQUAL "stdexec")
+  set(_blake3pp_threaded_test_properties PROCESSORS 4)
+else()
+  set(_blake3pp_threaded_test_properties RUN_SERIAL TRUE)
+endif()
+
 if(BLAKE3PP_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests)

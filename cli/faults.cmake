@@ -49,6 +49,9 @@ file(MAKE_DIRECTORY "${WORK}")
 set(N 3145829)
 set(GEN_ARGS --gen 1 --chunk 64)
 set(MODES 4 1)  # --threads: pipelined, then sequential
+# Every other run of the tools is bounded to four threads, the PROCESSORS
+# the tests declare (cli/CMakeLists.txt).
+set(THREADS --threads 4)
 
 if(CMAKE_HOST_APPLE)
   set(PRELOAD_VAR DYLD_INSERT_LIBRARIES)
@@ -84,7 +87,7 @@ function(reference out_var bytes)
   execute_process(COMMAND "${PUMP}" ${GEN_ARGS} --close-after ${bytes}
                   OUTPUT_FILE "${f}" RESULT_VARIABLE r)
   expect_success("writing the reference" "${r}")
-  execute_process(COMMAND "${SUM}" "${f}" OUTPUT_VARIABLE out RESULT_VARIABLE r)
+  execute_process(COMMAND "${SUM}" ${THREADS} "${f}" OUTPUT_VARIABLE out RESULT_VARIABLE r)
   expect_success("hashing the reference" "${r}")
   string(REGEX MATCH "^[0-9a-f]+" d "${out}")
   set(${out_var} "${d}" PARENT_SCOPE)
@@ -125,7 +128,7 @@ function(stdout_closed_many mode)
     # About 150 bytes per "name: OK" line: 3000 lines are 450 KiB.
     write_many_files(names 3000)
     list(GET names 0 first)
-    execute_process(COMMAND "${SUM}" "${first}" OUTPUT_VARIABLE out RESULT_VARIABLE r)
+    execute_process(COMMAND "${SUM}" ${THREADS} "${first}" OUTPUT_VARIABLE out RESULT_VARIABLE r)
     expect_success("hashing the --check reference" "${r}")
     digest_of(d "${out}")
     set(list_text "")
@@ -258,12 +261,12 @@ elseif(CASE STREQUAL "pipefail")
     return()
   endif()
   execute_process(
-    COMMAND sh -c "set -o pipefail; \"$0\" --gen 1 --chunk 64 --die-after ${N} | \"$1\" - > /dev/null"
+    COMMAND sh -c "set -o pipefail; \"$0\" --gen 1 --chunk 64 --die-after ${N} | \"$1\" --threads 4 - > /dev/null"
             "${PUMP}" "${SUM}"
     RESULT_VARIABLE r)
   expect_failure("the pipefail pipeline with a killed producer" "${r}")
   execute_process(
-    COMMAND sh -c "set -o pipefail; \"$0\" --gen 1 --chunk 64 --close-after ${N} | \"$1\" - > /dev/null"
+    COMMAND sh -c "set -o pipefail; \"$0\" --gen 1 --chunk 64 --close-after ${N} | \"$1\" --threads 4 - > /dev/null"
             "${PUMP}" "${SUM}"
     RESULT_VARIABLE r)
   expect_success("the pipefail pipeline with a clean producer" "${r}")
@@ -405,7 +408,7 @@ elseif(CASE STREQUAL "stdout_closed")
     file(REMOVE "${mark}")
     execute_process(
       COMMAND "${PUMP}" ${GEN_ARGS} --close-after ${N} --after 1048576 --wait-for "${mark}"
-      COMMAND "${RUX}" ${sig} -- "${SUM}" -
+      COMMAND "${RUX}" ${sig} -- "${SUM}" ${THREADS} -
       COMMAND "${DRAIN}" --close-after 0 --mark "${mark}"
       ERROR_VARIABLE err RESULTS_VARIABLE codes)
     list(GET codes 1 sc)
@@ -444,7 +447,7 @@ elseif(CASE STREQUAL "gen_reader_closed")
       set(sig --sigpipe ${v})
     endif()
     execute_process(
-      COMMAND "${RUX}" ${sig} -- "${GEN}" --length 1073741824
+      COMMAND "${RUX}" ${sig} -- "${GEN}" ${THREADS} --length 1073741824
       COMMAND "${DRAIN}" --close-after 1048576
       ERROR_VARIABLE err RESULTS_VARIABLE codes)
     list(GET codes 0 gc)

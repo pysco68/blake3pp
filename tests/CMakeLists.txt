@@ -156,10 +156,44 @@ else()
   # under GCC with address+undefined even at the reduced count those
   # lanes run (BLAKE3PP_TEST_REDUCED_CASES above).
   #
-  # PROCESSORS is what ctest -j<N> needs to know about a suite whose cases
-  # run their own threads: without it the two parallelisms multiply. The
-  # number is the cap tests/main.cpp sets on the suite's scheduler.
-  doctest_discover_tests(blake3pp_tests PROPERTIES TIMEOUT 900 PROCESSORS 4)
+  # What a case takes of the machine is declared by its doctest test suite,
+  # not read from its name:
+  #
+  # - every case is registered with what a threaded test asks for
+  #   (_blake3pp_threaded_test_properties; see the root CMakeLists);
+  # - the cases of _single_thread_suites, which start no pool, are then
+  #   given one core and the label single-thread. After the build the
+  #   binary lists them itself (suite_properties.cmake), and the file that
+  #   writes is read after doctest's.
+  #
+  # Without PROCESSORS, ctest -j<N> and the cases' own threads multiply. A
+  # suite whose cases start a pool does not belong in the list.
+  set(_single_thread_suites
+    diagnosis incremental kernel_ops official_vectors subtree_fold
+    tree_reducer window_planner)
+  doctest_discover_tests(blake3pp_tests
+    PROPERTIES TIMEOUT 900 ${_blake3pp_threaded_test_properties})
+  list(JOIN _single_thread_suites "," _suites)
+  set(_single_thread_file "${CMAKE_CURRENT_BINARY_DIR}/blake3pp_tests_single_thread.cmake")
+  add_custom_command(TARGET blake3pp_tests POST_BUILD
+    BYPRODUCTS "${_single_thread_file}"
+    COMMAND "${CMAKE_COMMAND}"
+            -D "TEST_EXECUTABLE=$<TARGET_FILE:blake3pp_tests>"
+            -D "TEST_EXECUTOR=${CMAKE_CROSSCOMPILING_EMULATOR}"
+            -D "SUITES=${_suites}"
+            -D "PROPERTIES=PROCESSORS;1;RUN_SERIAL;FALSE;LABELS;single-thread"
+            -D "CTEST_FILE=${_single_thread_file}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/suite_properties.cmake"
+    VERBATIM)
+  # An edit to the script relinks the binary, which reruns the step.
+  set_property(TARGET blake3pp_tests APPEND PROPERTY LINK_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/suite_properties.cmake")
+  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/blake3pp_tests_single_thread_include.cmake"
+    "if(EXISTS \"${_single_thread_file}\")\n"
+    "  include(\"${_single_thread_file}\")\n"
+    "endif()\n")
+  set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES
+    "${CMAKE_CURRENT_BINARY_DIR}/blake3pp_tests_single_thread_include.cmake")
 endif()
 
 # The sized parallel scheduler is one definition per program; the test
@@ -175,6 +209,9 @@ if(TARGET blake3pp_parallel_backend)
             blake3pp_warnings)
   add_test(NAME sized_parallel_scheduler
     COMMAND blake3pp_sized_scheduler_test)
+  # The binary sizes the process pool to two workers (sized_scheduler.cpp),
+  # so it needs no RUN_SERIAL: the pool it starts is bounded.
+  set_tests_properties(sized_parallel_scheduler PROPERTIES PROCESSORS 2)
 endif()
 
 # The riscv detection ladder against machine shapes the emulator cannot

@@ -147,6 +147,8 @@ pipeline_plan stream_plan() {
 
 }  // namespace
 
+TEST_SUITE_BEGIN("window_planner");
+
 TEST_CASE("a seekable file's windows tile the message as the tree needs") {
   for (const std::size_t window : {std::size_t{64} * 1024,
                                    std::size_t{1} << 20}) {
@@ -286,3 +288,5 @@ TEST_CASE("a stream cannot start off the grid") {
   CHECK_THROWS_AS(window_planner<default_stack_budget>(plan, 0, no_end_yet),
                   std::logic_error);
 }
+
+TEST_SUITE_END();

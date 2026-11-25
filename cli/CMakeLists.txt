@@ -91,6 +91,9 @@ foreach(case version engines empty_stdin stdin_parallel stdin_diag sum_diag_file
       "-DSANITIZED=${b3_sanitized}"
       "-DPYTHON=${Python3_EXECUTABLE}"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/smoketest.cmake")
+  # The tools run on --threads 4; see the root CMakeLists.
+  set_tests_properties(cli_${case} PROPERTIES
+    ${_blake3pp_threaded_test_properties})
 endforeach()
 
 # A standard input in O_NONBLOCK mode, driven from Python because CMake
@@ -104,6 +107,8 @@ if(NOT WIN32)
       COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/stdin_nonblock.py"
         "${CMAKE_CURRENT_BINARY_DIR}/smoke-stdin_nonblock"
         "$<TARGET_FILE:blake3ppsum>" ${CMAKE_CROSSCOMPILING_EMULATOR})
+    set_tests_properties(cli_stdin_nonblock PROPERTIES
+      ${_blake3pp_threaded_test_properties})
   endif()
 endif()
 
@@ -133,6 +138,7 @@ if(TARGET pipe_pump AND NOT CMAKE_CROSSCOMPILING)
     # ctest cannot see the tools it drives: they are named as required
     # files, and a build that left them out reports Not Run.
     set_tests_properties(cli_fault_${case} PROPERTIES
+      ${_blake3pp_threaded_test_properties}
       SKIP_REGULAR_EXPRESSION "skipped:"
       REQUIRED_FILES "$<TARGET_FILE:blake3ppsum>;$<TARGET_FILE:blake3ppgen>;$<TARGET_FILE:pipe_pump>;$<TARGET_FILE:pipe_drain>;$<TARGET_FILE:pipe_rux>")
   endforeach()

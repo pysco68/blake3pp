@@ -17,13 +17,16 @@ import time
 
 work, tool, runner = sys.argv[1], sys.argv[2], sys.argv[3:]
 cmd = [*runner, tool]
+# Every run is bounded to four threads, the PROCESSORS the test declares
+# (cli/CMakeLists.txt); the loop below covers the sequential path too.
+THREADS = ["--threads", "4"]
 os.makedirs(work, exist_ok=True)
 data = bytes((i * 7 + 3) % 251 for i in range(1024 * 1024 + 17))
 path = os.path.join(work, "input.bin")
 with open(path, "wb") as f:
     f.write(data)
-want = subprocess.run([*cmd, path], capture_output=True, check=True,
-                      text=True).stdout.split()[0]
+want = subprocess.run([*cmd, *THREADS, path], capture_output=True,
+                      check=True, text=True).stdout.split()[0]
 
 failed = False
 for threads in ("1", "4"):
@@ -64,12 +67,12 @@ key = "3031323334353637383961626364656630313233343536373839616263646566"
 key_path = os.path.join(work, "hexkey")
 with open(key_path, "w") as f:
     f.write(key)
-want_keyed = subprocess.run([*cmd, "--keyed", key_path, path],
+want_keyed = subprocess.run([*cmd, *THREADS, "--keyed", key_path, path],
                             capture_output=True, check=True,
                             text=True).stdout.split()[0]
 r, w = os.pipe()
 fcntl.fcntl(r, fcntl.F_SETFL, fcntl.fcntl(r, fcntl.F_GETFL) | os.O_NONBLOCK)
-child = subprocess.Popen([*cmd, "--keyed", "-", path], stdin=r,
+child = subprocess.Popen([*cmd, *THREADS, "--keyed", "-", path], stdin=r,
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 os.close(r)
 os.write(w, key[:32].encode())
