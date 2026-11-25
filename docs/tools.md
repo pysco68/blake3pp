@@ -41,6 +41,17 @@ several inputs it reports the context their batches shared; the read
 rung is each file's own there and is not reported. `--diag` says what
 limited a run; `-v` says what it ran with.
 
+`--arena MIB` sets the window memory the files read at once share,
+128 MiB by default. A single file then reads through the same context
+as a batch, so the arena bounds its windows too; with `--window` it
+bounds the file-window storage a run shares, for a machine with little
+memory. The arena holds at least one file's reads (`--qd` windows of
+`--window` bytes) and at most 256 windows; a request outside that is
+raised or lowered, and the arena it got is said on stderr. Standard
+input reads through `--qd` windows, so `--arena` does not apply to it,
+nor to `--no-async`, `--diag` or `--raw`; with `--threads 1` each file
+is read sequentially through `--qd` windows, without a context.
+
 `--files-from FILE` hashes the files FILE names, one per line, and
 `--files0-from FILE` those it names in records ended by a NUL, as
 `find -print0` writes them; `-` reads the list from standard input. A
@@ -110,7 +121,7 @@ OPTIONS:
                               start the output at this byte of the extended output
           --no-names Excludes: --check
                               print the digest alone, without the file name
-          --raw Excludes: --check --files-from --files0-from --zero
+          --raw Excludes: --arena --check --files-from --files0-from --zero
                               write the output bytes unencoded instead of hex; one input only
           --files-from TEXT Excludes: --check --files0-from --raw
                               hash the files FILE names, one per line ('-' reads the list from
@@ -127,9 +138,13 @@ OPTIONS:
                               compute threads (1 = sequential; default: all)
           --window UINT:MiB [8]
                               I/O window size in MiB
+          --arena UINT:MiB Excludes: --diag --no-async --raw
+                              window memory, in MiB, shared by the files read at once (default:
+                              128 MiB); at least --qd windows of --window bytes
           --qd UINT [4]       I/O queue depth (the reader clamps it to its range)
           --no-direct         keep the OS page cache (no O_DIRECT)
-          --no-async          read synchronously (no <this build's async engines> queue)
+          --no-async Excludes: --arena
+                              read synchronously (no <this build's async engines> queue)
           --inline-submit     issue reads inline in the submitting thread, not on io_uring's
                               workers
           --no-ioring         Windows: read through the completion port instead of the I/O ring
@@ -140,7 +155,8 @@ OPTIONS:
   -v,     --verbose           report on stderr the settings the run took effect with: the
                               kernel, the threads, and for one input its path, read rung and
                               plan
-          --diag              report on stderr which side limited the run (the hash, the
+          --diag Excludes: --arena
+                              report on stderr which side limited the run (the hash, the
                               device, or the window arena between them); one FILE or '-', on
                               the pipelined path
 ```

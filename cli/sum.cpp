@@ -128,6 +128,7 @@ struct options {
   bool trace_agents = false;   // --trace-agents
   bool diag = false;           // --diag: what limited the run
   bool verbose = false;        // -v: the settings the run took effect with
+  std::size_t arena_bytes = 0;  // --arena: the window memory files share
   std::vector<std::string> files;
 };
 
@@ -376,13 +377,15 @@ class engine {
 
   // Whether hash_many() would do anything the per-file loop does not.
   // Standard input has no file to hand to a context, and one file needs
-  // no arena shared with anything. A batch takes every name as a path up
-  // front, so a name that is not one leaves the files to the per-file
-  // loop, which reports that name alone as unreadable. The context always
-  // asks for the OS's async engine, so --no-async leaves the files to the
-  // per-file loop too.
+  // no arena shared with anything, unless --arena sets one: then a single
+  // file reads through the context too, so the arena bounds its windows.
+  // A batch takes every name as a path up front, so a name that is not
+  // one leaves the files to the per-file loop, which reports that name
+  // alone as unreadable. The context always asks for the OS's async
+  // engine, so --no-async leaves the files to the per-file loop too.
   [[nodiscard]] bool can_batch(const std::vector<std::string>& files) const {
-    return pool_.parallel() && opts_.io.async && files.size() > 1 &&
+    return pool_.parallel() && opts_.io.async &&
+           files.size() > (opts_.arena_bytes != 0 ? 0u : 1u) &&
            std::none_of(files.begin(), files.end(),
                         [](const std::string& f) { return f == "-"; }) &&
            std::all_of(files.begin(), files.end(), is_path);
@@ -502,6 +505,33 @@ class engine {
     });
   }
 
+  // One file outside a batch, reported through `report` (true when it
+  // passed). Under --arena, with a pool and async reads, a path goes
+  // through a one-file batch of the run's context, so the arena bounds it
+  // too, and "-" is refused: standard input reads through --qd windows.
+  // Otherwise hash_result(). True when the file failed. A failed write to
+  // stdout throws from `report` on the plain path and ends the batch on
+  // the other, where std::ferror(stdout) tells.
+  template <class Report>
+  bool hash_one(const std::string& name, std::size_t out_len, Report report) {
+    if (opts_.arena_bytes != 0 && pool_.parallel() && opts_.io.async) {
+      if (name == "-") {
+        result r;
+        r.error = "--arena applies to files; standard input reads through "
+                  "--qd windows";
+        return !report(r);
+      }
+      if (is_path(name)) {
+        const std::array<std::string, 1> one{name};
+        const std::array<std::size_t, 1> len{out_len};
+        return run_batch(one, len, [&](std::size_t, const result& r) {
+          return report(r);
+        });
+      }
+    }
+    return !report(hash_result(name, out_len));
+  }
+
  private:
   static result describe(const blake3pp::async::file_outcome& o,
                          blake3pp::hasher& h, std::uint64_t seek,
@@ -579,14 +609,32 @@ class engine {
   }
 
   // The context every batch of the run shares, built on the first one.
+  // An --arena the context could not take as asked -- fewer windows than
+  // one file's reads, or more than the ceiling -- is said on stderr with
+  // the arena it got.
   blake3pp::async::io_context& context() {
     if (!ctx_) {
       ctx_.emplace(blake3pp::async::io_context_options{
           .window_bytes = opts_.io.window_bytes,
           .queue_depth = opts_.io.queue_depth,
+          .arena_bytes = opts_.arena_bytes,
           .direct_io = opts_.io.direct_io,
           .offload_submit = opts_.io.offload_submit,
           .ioring = opts_.io.ioring});
+      const std::size_t window =
+          blake3pp::detail::rounded_window_bytes(opts_.io.window_bytes);
+      const std::size_t arena = window * ctx_->windows();
+      if (opts_.arena_bytes != 0 &&
+          arena / window != opts_.arena_bytes / window) {
+        println(stderr,
+                "blake3ppsum: --arena {} is {} window{} of {}; the arena is "
+                "{} ({} windows)",
+                b3tool::bytes_label(opts_.arena_bytes),
+                opts_.arena_bytes / window,
+                opts_.arena_bytes / window == 1 ? "" : "s",
+                b3tool::bytes_label(window), b3tool::bytes_label(arena),
+                ctx_->windows());
+      }
     }
     return *ctx_;
   }
@@ -726,10 +774,12 @@ void run_check(engine& eng, b3cli::input_file& in, std::string_view list_name,
     } else {
       // A failed read is the file's and the run goes on; a failed write
       // is stdout's, which ends the list and is left to main() to report.
-      for (std::size_t i = 0; i < names.size(); ++i) {
-        const result r = eng.hash_result(names[i], expected[i].size() / 2);
+      for (std::size_t i = 0; i < names.size() && std::ferror(stdout) == 0;
+           ++i) {
         try {
-          report_check(names[i], expected[i], r, policy, counts);
+          eng.hash_one(names[i], expected[i].size() / 2, [&](const result& r) {
+            return report_check(names[i], expected[i], r, policy, counts);
+          });
         } catch (const std::system_error&) {
           break;
         }
@@ -843,10 +893,16 @@ bool run_digests(engine& eng, const std::vector<std::string>& files,
   for (const auto& f : files) {
     // A failed write is stdout's, not the file's: main() reports it.
     try {
-      if (!report_digest(f, eng.hash_result(f, out_len), format)) {
+      if (eng.hash_one(f, out_len, [&](const result& r) {
+            return report_digest(f, r, format);
+          })) {
         failed = true;
       }
     } catch (const std::system_error&) {
+      failed = true;
+      break;
+    }
+    if (std::ferror(stdout) != 0) {
       failed = true;
       break;
     }
@@ -861,10 +917,11 @@ bool run_digests(engine& eng, const std::vector<std::string>& files,
 // A newline list drops one trailing carriage return from each name, so a
 // CRLF list reads on every platform, and skips empty lines; in a NUL list
 // an empty record is an error for that entry. "-" names standard input,
-// except while standard input holds the list or the key (stdin_holder).
+// except where `dash_refusal` says why it cannot: standard input holds
+// the list or the key, or --arena is set.
 // True when an entry failed, the list could not be read or stdout failed.
 bool run_list(engine& eng, b3cli::input_file& in, std::string_view list_name,
-              char delim, const char* stdin_holder, std::size_t out_len,
+              char delim, std::string_view dash_refusal, std::size_t out_len,
               const line_format& format) {
   bool failed = false;
   std::vector<std::string> names;
@@ -893,9 +950,9 @@ bool run_list(engine& eng, b3cli::input_file& in, std::string_view list_name,
       failed = true;
       continue;
     }
-    if (name == "-" && stdin_holder != nullptr) {
-      println(stderr, "blake3ppsum: {}:{}: '-' cannot be read: standard "
-              "input holds the {}", list_name, record, stdin_holder);
+    if (name == "-" && !dash_refusal.empty()) {
+      println(stderr, "blake3ppsum: {}:{}: '-' cannot be read: {}", list_name,
+              record, dash_refusal);
       failed = true;
       continue;
     }
@@ -918,15 +975,15 @@ bool run_list(engine& eng, b3cli::input_file& in, std::string_view list_name,
 // the read rung it engaged (from the run's driver_stats, in `stats`) and
 // the plan it read through (probe_file_io: the window, the read depth the
 // plan asked for, which a synchronous rung serves one at a time, and the
-// windows), or a stream's own geometry; for several inputs, the context
-// their batches shared. A batch's read rung is each file's own and is not
-// reported.
+// windows), or a stream's own geometry, or under --arena the context it
+// read through; for several inputs, the context their batches shared. A
+// batch's read rung is each file's own and is not reported.
 void report_settings(const engine& eng, const options& o,
                      const blake3pp::trace_buffer* stats, bool single) {
   println(stderr, "blake3ppsum: kernel {} (--arch {}), {} thread{}",
           blake3pp::to_string(blake3pp::make_hasher(o.io).selected_arch()),
           blake3pp::to_string(o.io.a), o.threads, o.threads == 1 ? "" : "s");
-  if (single) {
+  if (single && eng.batch_context() == nullptr) {
     const std::string& name = o.files.front();
     if (name == "-") {
       if (eng.pipelined()) {
@@ -964,13 +1021,26 @@ void report_settings(const engine& eng, const options& o,
   }
   const std::size_t window =
       blake3pp::detail::rounded_window_bytes(ctx->options().window_bytes);
+  const std::string arena = std::format(
+      "{} windows of {} ({}), planned read depth {} per file", ctx->windows(),
+      b3tool::bytes_label(window), b3tool::bytes_label(window * ctx->windows()),
+      blake3pp::detail::clamp_queue_depth(ctx->options().queue_depth));
+  if (single) {
+    // One file under --arena: the context's arena, and the rung its read
+    // engaged.
+    const std::string_view rung =
+        stats != nullptr ? blake3pp::read_backend(stats->driver())
+                         : std::string_view{};
+    println(stderr, "blake3ppsum: {}: through one context, {}, {}",
+            o.files.front(),
+            rung.empty() ? std::string_view{"read rung not recorded"} : rung,
+            arena);
+    return;
+  }
   println(stderr,
-          "blake3ppsum: batched over one context: {} windows of {} ({}), "
-          "read depth {} per file; the read rung is each file's own and is "
-          "not reported",
-          ctx->windows(), b3tool::bytes_label(window),
-          b3tool::bytes_label(window * ctx->windows()),
-          blake3pp::detail::clamp_queue_depth(ctx->options().queue_depth));
+          "blake3ppsum: batched over one context: {}; the read rung is each "
+          "file's own and is not reported",
+          arena);
 }
 
 // --raw: the one input's output bytes, unencoded. True when it failed;
@@ -1038,17 +1108,23 @@ int run_main(int argc, char** argv) {
       ->transform(b3tool::mib_to_bytes)
       ->default_str(std::to_string(o.io.window_bytes / mib));
 
+  auto* arena_opt = app.add_option("--arena", o.arena_bytes, "window memory, in MiB, shared by the files read at once (default: 128 MiB); at least --qd windows of --window bytes")
+      ->transform(b3tool::mib_to_bytes)
+      ->excludes(raw_opt);
   app.add_option("--qd", o.io.queue_depth, "I/O queue depth (the reader clamps it to its range)")
       ->capture_default_str();
 
   app.add_flag("--no-direct", no_direct, "keep the OS page cache (no O_DIRECT)");
-  app.add_flag("--no-async", no_async, std::format("read synchronously ({})", b3tool::no_async_note()));
+  auto* no_async_opt = app.add_flag("--no-async", no_async, std::format("read synchronously ({})", b3tool::no_async_note()));
   app.add_flag("--inline-submit", inline_submit, "issue reads inline in the submitting thread, not on io_uring's workers");
   app.add_flag("--no-ioring", no_ioring, "Windows: read through the completion port instead of the I/O ring");
   auto* trace_opt = app.add_option("--trace", o.trace_path, "record per-window timing and write it as Chrome trace JSON to PATH (open in ui.perfetto.dev)");
   app.add_flag("--trace-agents", o.trace_agents, "with --trace: also record each pool agent's part of every window")->needs(trace_opt);
   app.add_flag("-v,--verbose", o.verbose, "report on stderr the settings the run took effect with: the kernel, the threads, and for one input its path, read rung and plan");
-  app.add_flag("--diag", o.diag, "report on stderr which side limited the run (the hash, the device, or the window arena between them); one FILE or '-', on the pipelined path");
+  auto* diag_opt = app.add_flag("--diag", o.diag, "report on stderr which side limited the run (the hash, the device, or the window arena between them); one FILE or '-', on the pipelined path");
+  // A file under --arena reads through a context, which needs the async
+  // engine and is not the run --diag describes.
+  arena_opt->excludes(no_async_opt)->excludes(diag_opt);
   app.add_option("files", o.files, "files to hash (or checksum lists)");
 
   // CLI11 exits with a code of its own per error type; a wrong invocation
@@ -1082,6 +1158,19 @@ int run_main(int argc, char** argv) {
   if (o.seek > std::numeric_limits<std::uint64_t>::max() - o.out_len) {
     println(stderr, "blake3ppsum: --seek {} with --length {} runs past the "
             "end of BLAKE3's output", o.seek, o.out_len);
+    return b3tool::exit_usage;
+  }
+  // Data from standard input does not read through the context: an
+  // implicit "-" (no operand and no list) or an explicit one is refused;
+  // a list's "-" entry is refused as the list is read. Under --check
+  // standard input holds a list, whose files may read through the
+  // context.
+  if (o.arena_bytes != 0 && !o.check && o.files_from.empty() &&
+      o.files0_from.empty() &&
+      (o.files.empty() ||
+       std::find(o.files.begin(), o.files.end(), "-") != o.files.end())) {
+    println(stderr, "blake3ppsum: --arena applies to files; standard input "
+            "reads through --qd windows");
     return b3tool::exit_usage;
   }
   if (o.raw && o.files.size() > 1) {
@@ -1205,13 +1294,16 @@ int run_main(int argc, char** argv) {
     // The run itself. Past this point a failure is the work's, not the
     // invocation's: it exits 1, and the trace is written either way.
     try {
-      const char* stdin_holder =
-          list_path == "-" ? "list" : o.key_file == "-" ? "key" : nullptr;
+      const std::string_view dash_refusal =
+          list_path == "-"     ? "standard input holds the list"
+          : o.key_file == "-"  ? "standard input holds the key"
+          : o.arena_bytes != 0 ? "--arena applies to files"
+                               : "";
       if (o.check       ? run_checks(eng, o.files, o.policy)
           : o.raw       ? run_raw(eng, o.files.front(), o.out_len)
           : from_list   ? run_list(eng, list_in, list_path,
                                    o.files_from.empty() ? '\0' : '\n',
-                                   stdin_holder, o.out_len, o.format)
+                                   dash_refusal, o.out_len, o.format)
                         : run_digests(eng, o.files, o.out_len, o.format)) {
         failed = true;
       }

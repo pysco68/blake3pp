@@ -71,7 +71,7 @@ foreach(case version engines empty_stdin stdin_parallel stdin_diag sum_diag_file
     batch_no_async
     check_roundtrip check_batched check_empty_list check_crlf check_names
     check_escaped_line check_nonhex check_counts check_quiet digest_forms
-    file_lists verbose_settings
+    file_lists verbose_settings arena
     utf8_names check_utf8_list
     gen_utf8_names length_prefix
     keyed_roundtrip derive_key gen_deterministic gen_seek gen_verify gen_threads

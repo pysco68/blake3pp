@@ -779,7 +779,7 @@ elseif(CASE STREQUAL "verbose_settings")
   foreach(threads 4 1)
     if(threads EQUAL 4)
       set(path "pipelined, .+, [^,\n]+ windows, planned read depth [0-9]+, [0-9]+ windows? planned")
-      set(many "batched over one context: [0-9]+ windows of [^,\n]+ \\([^)]+\\), read depth [0-9]+ per file; the read rung is each file's own and is not reported")
+      set(many "batched over one context: [0-9]+ windows of [^,\n]+ \\([^)]+\\), planned read depth [0-9]+ per file; the read rung is each file's own and is not reported")
       set(stream "-: stream, [^,\n]+ windows, [0-9]+ of them")
     else()
       set(path "sequential, .+, [^,\n]+ windows, planned read depth [0-9]+\r?\n")
@@ -806,6 +806,81 @@ elseif(CASE STREQUAL "verbose_settings")
   if(NOT r EQUAL 0 OR NOT err MATCHES "blake3ppgen: kernel [a-z0-9_]+, ${SMOKE_THREADS} threads")
     message(FATAL_ERROR "blake3ppgen -v: ${err}")
   endif()
+
+elseif(CASE STREQUAL "arena")
+  # --arena sets the window memory the files read at once share, for one
+  # file too, which then reads through the context; the digests are the
+  # ones without it. A request below one file's reads is raised, and said
+  # so. Standard input, --no-async, --diag and --raw do not read through
+  # the context, so --arena with them is refused.
+  set(chunk "0123456789abcdef")
+  string(REPEAT "${chunk}" 65536 mib)
+  file(WRITE "${WORK}/big" "${mib}${mib}${mib}")
+  file(WRITE "${WORK}/a" "a\n")
+  run_sum(want r0 ARGS big a)
+  run_sum(out r ERR_VAR err ARGS -v --arena 16 --window 1 big a)
+  if(NOT r EQUAL 0 OR NOT out STREQUAL want
+     OR NOT err MATCHES "batched over one context: 16 windows of 1 MiB \\(16 MiB\\)")
+    message(FATAL_ERROR "--arena 16 --window 1, two files (exit ${r}): ${err}")
+  endif()
+  run_sum(want r0 ARGS big)
+  run_sum(out r ERR_VAR err ARGS -v --arena 16 --window 1 big)
+  if(NOT r EQUAL 0 OR NOT out STREQUAL want
+     OR NOT err MATCHES "big: through one context, .*16 windows of 1 MiB \\(16 MiB\\)")
+    message(FATAL_ERROR "--arena 16 --window 1, one file (exit ${r}): ${err}")
+  endif()
+  run_sum(out r ERR_VAR err ARGS --arena 1 --window 1 --qd 4 big)
+  if(NOT r EQUAL 0 OR NOT out STREQUAL want
+     OR NOT err MATCHES "--arena 1 MiB is 1 window of 1 MiB; the arena is 4 MiB \\(4 windows\\)")
+    message(FATAL_ERROR "--arena below the reads (exit ${r}): ${err}")
+  endif()
+  expect_refused("${SUM}" "--arena on standard input" 2
+    "--arena applies to files" ARGS --arena 16 STDIN "${WORK}/a")
+  # A data "-" does not read through the context: as an operand it is
+  # refused, in a list or a checksum list per entry, and the files beside
+  # it still read through the context.
+  expect_refused("${SUM}" "--arena with a '-' operand" 2
+    "--arena applies to files" ARGS --arena 16 big -)
+  file(WRITE "${WORK}/dashlist" "big\n-\n")
+  run_sum(out r ERR_VAR err ARGS -v --arena 16 --window 1 --files-from dashlist)
+  if(NOT r EQUAL 1 OR NOT out STREQUAL want
+     OR NOT err MATCHES "dashlist:2: '-' cannot be read: --arena applies to files"
+     OR NOT err MATCHES "batched over one context: 16 windows of 1 MiB")
+    message(FATAL_ERROR "--arena, '-' in a list (exit ${r}): ${out} ${err}")
+  endif()
+  if(PYTHON)
+    execute_process(COMMAND "${PYTHON}" -c
+      "import sys; open(sys.argv[1], 'wb').write(b'big\\0-\\0')"
+      "${WORK}/dashlist0" RESULT_VARIABLE pr)
+    run_sum(out r ERR_VAR err ARGS -v --arena 16 --window 1 --files0-from dashlist0)
+    if(NOT pr EQUAL 0 OR NOT r EQUAL 1 OR NOT out STREQUAL want
+       OR NOT err MATCHES "dashlist0:2: '-' cannot be read: --arena applies to files"
+       OR NOT err MATCHES "batched over one context: 16 windows of 1 MiB")
+      message(FATAL_ERROR "--arena, '-' in a NUL list (exit ${r}): ${out} ${err}")
+    endif()
+  endif()
+  string(REGEX REPLACE "  big" "  -" dash_sum "${want}")
+  file(WRITE "${WORK}/dashsums" "${want}${dash_sum}")
+  run_sum(out r ERR_VAR err ARGS -v --arena 16 --window 1 --check dashsums)
+  if(NOT r EQUAL 1 OR NOT out MATCHES "^big: OK\r?\n-: FAILED open or read\r?\n$"
+     OR NOT err MATCHES "-: --arena applies to files"
+     OR NOT err MATCHES "batched over one context: 16 windows of 1 MiB")
+    message(FATAL_ERROR "--arena, '-' in a checksum list (exit ${r}): ${out} ${err}")
+  endif()
+  # A checksum list on standard input, named or implicit, reads its files
+  # through the context.
+  file(WRITE "${WORK}/sums" "${want}")
+  foreach(list "--check;-" "--check")
+    run_sum(out r ERR_VAR err ARGS -v --arena 16 --window 1 ${list} STDIN "${WORK}/sums")
+    if(NOT r EQUAL 0 OR NOT out MATCHES "^big: OK\r?\n$"
+       OR NOT err MATCHES "batched over one context: 16 windows of 1 MiB")
+      message(FATAL_ERROR "--arena with ${list} on stdin (exit ${r}): ${out} ${err}")
+    endif()
+  endforeach()
+  foreach(flag --no-async --diag --raw)
+    expect_refused("${SUM}" "--arena with ${flag}" 2 "excludes"
+      ARGS --arena 16 ${flag} big)
+  endforeach()
 
 elseif(CASE STREQUAL "utf8_names")
   # A name no single-byte code page holds (Greek, Latin-1, CJK), given on
