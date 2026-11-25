@@ -76,7 +76,7 @@ result.
 ## A few more examples
 
 ```cpp
-// A buffer, one line. Anything span-like, or a string_view.
+// A buffer, one line: a span of std::byte, or a string_view.
 blake3pp::digest d = blake3pp::hash(payload);
 std::println("{}", d.to_hex());
 
@@ -143,8 +143,9 @@ way, per feature, at startup.
 Every build also carries a scalar kernel as the last rung and as the
 oracle the wide kernels are tested against. Each feature degrades
 independently at runtime: an engine the OS refuses falls back to
-synchronous `pread`/`pwrite` and then to stdio, a filesystem that will
-not serve unbuffered reads is read through the cache, and the tools
+synchronous `pread`/`pwrite` on I/O threads of the library's own, a
+filesystem that will not serve unbuffered reads is read through the cache,
+and the tools
 print the rung that actually ran rather than the one that was asked for.
 
 CI releases twelve archives: the six static Linux ones, both Windows
@@ -217,6 +218,7 @@ consumers can pick granular headers instead:
 | `<blake3pp/parallel.hpp>`    | multi-core `hash()`, `parallel_hasher`, multi-core XOF `fill()` | yes |
 | `<blake3pp/parallel_io.hpp>` | `update_file()`, `hash_file()` and `write_file()` over a scheduler (the two combined) | yes |
 | `<blake3pp/async_io.hpp>`    | EXPERIMENTAL: the same as senders over a context you drive, for many files on one arena | yes |
+| `<blake3pp/async_context.hpp>` | EXPERIMENTAL: `io_context` and its options, without the senders; included by `async_io.hpp` | yes |
 | `<blake3pp/trace.hpp>`       | `trace_buffer`: per-window timing records for `update_file()` | no |
 
 The last column is the one that matters when you install blake3pp rather

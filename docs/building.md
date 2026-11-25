@@ -367,8 +367,9 @@ the largest window the engines accept, since the arena is the product of the
 two: a window in flight costs `window_bytes` plus its own tables, so 256 at
 the default 8 MiB window is already over 2 GiB. It is a guard against a typo
 rather than a device limit -- NVMe takes tens of thousands of outstanding
-commands -- and the measured sweet spot on every device so far is four to
-eight ([Performance](performance.md#window-and-queue-depth-are-a-device-property)).
+commands -- and the measured devices land at a depth of four to eight, or
+sixteen where they want more bytes in flight
+([Performance](performance.md#window-and-queue-depth-are-a-device-property)).
 An installed package carries the value it was built with, because the
 constants it sets are used by inline functions on both sides of that
 boundary.

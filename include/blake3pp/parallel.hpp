@@ -46,13 +46,13 @@
 #include <vector>
 
 #include <blake3pp/core.hpp>
-#include <blake3pp/detail/compress.hpp>
-#include <blake3pp/detail/ex.hpp>
-#include <blake3pp/detail/io_geometry.hpp>
-#include <blake3pp/detail/memory_driver.hpp>
-#include <blake3pp/detail/pipeline_plan.hpp>
+#include <blake3pp/detail/drivers/memory_driver.hpp>
+#include <blake3pp/detail/exec/ex.hpp>
+#include <blake3pp/detail/pipeline/compress.hpp>
+#include <blake3pp/detail/pipeline/window_scope.hpp>
+#include <blake3pp/detail/plan/io_geometry.hpp>
+#include <blake3pp/detail/plan/pipeline_plan.hpp>
 #include <blake3pp/detail/tree_reducer.hpp>
-#include <blake3pp/detail/window_scope.hpp>
 #include <blake3pp/trace.hpp>
 
 #if defined(BLAKE3PP_EXECUTION_STDEXEC) || \
@@ -204,10 +204,10 @@ namespace detail {
 // to max_window_bytes therefore runs as one window if its size is a power
 // of two and as two otherwise.
 //
-// One window per span against fixed 8 MiB windows, 16 threads, ABBA,
-// eight samples a side, medians: +8% at 8 MiB, +15% at 64 MiB, +53% at
-// 1 GiB, where the fixed windows are 128 narrow fan-outs against one
-// wide one.
+// One window per span measured ahead of fixed 8 MiB windows at every
+// size from 8 MiB to 1 GiB (ABBA, eight samples a side, medians), the gap
+// widest at 1 GiB, where the fixed windows are 128 narrow fan-outs
+// against one wide one.
 //
 // default_window_bytes is only the floor: a span at or below it is one
 // window either way.

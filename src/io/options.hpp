@@ -12,7 +12,7 @@
 #include <sys/mman.h>  // madvise(MADV_HUGEPAGE) for the arena
 #endif
 
-#include <blake3pp/detail/driver.hpp>
+#include <blake3pp/detail/drivers/driver.hpp>
 
 namespace blake3pp::detail::io_impl {
 
@@ -67,24 +67,19 @@ struct file_open_options {
   // Writes with a preallocation, Windows only: declare the preallocated
   // range valid without zeroing it (SetFileValidData), which needs
   // SeManageVolumePrivilege and enables it on the process token. Where
-  // that cannot be had the file is made sparse instead, which is also
-  // what a write without this does; see windows/file.hpp. Unix file
+  // the privilege cannot be had the file is made sparse instead, which is
+  // also what a write without this does; with the privilege, a
+  // SetFileValidData that fails leaves the file neither, and NTFS
+  // zero-fills ahead of the writes. See windows/file.hpp. Unix file
   // systems preallocate unwritten extents that read as zeros for free,
   // so the flag means nothing there.
   bool waive_zero_fill = false;
 };
 
-// What a context needs to know at construction; polled_reader and
-// polled_writer fill it from their options. A type of its own because the
-// window size and queue depth are theirs, and a context outlives any one
-// file's options once several files share it.
-struct reader_context_options {
-  bool async = true;           // try the OS's async engine at all
-  bool offload_submit = true;  // io_uring: issue on io-wq (IOSQE_ASYNC)
-  // Windows: prefer the I/O ring over the completion port where the
-  // machine has one (Windows 11, IORING_VERSION_3). Off selects the
-  // port, which is the fallback anyway; the file's name() says which ran.
-  bool ioring = true;
-};
+// What a context needs to know at construction: the engine to try. The
+// window size and queue depth are polled_reader's and polled_writer's,
+// and a context outlives any one file's options once several files share
+// it.
+using reader_context_options = io_engine_options;
 
 }  // namespace blake3pp::detail::io_impl

@@ -13,7 +13,7 @@
 // Keep this separate and keep both halves: with everything in one
 // translation unit there is nothing for the linker to merge, and the
 // case passes whether or not the defect is present. See RULE 6 in
-// detail/ex_compat.hpp.
+// detail/exec/ex_compat.hpp.
 
 #include <filesystem>
 #include <utility>

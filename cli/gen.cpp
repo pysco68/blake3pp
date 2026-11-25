@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <exception>
+#include <filesystem>
 #include <format>
 #include <limits>
 #include <optional>
@@ -40,6 +41,7 @@
 #include <blake3pp/parallel_io.hpp>
 
 #include "diagnosis_report.hpp"
+#include "input_file.hpp"
 #include "tool_common.hpp"
 #include "trace_json.hpp"
 
@@ -107,22 +109,19 @@ class budget {
 };
 
 // --diag: which side of the write pipeline was the constraint, from
-// the counters the run kept.
+// the counters the run kept. The reading is diagnose_write()'s
+// (<blake3pp/trace.hpp>; docs/tools.md, "Diagnosing a run"); this
+// prints it.
 //
-// The directions are not symmetrical. Reading, the pool consumes
-// windows the device produces and the arena between them is a third
-// number. Writing, the pool PRODUCES windows the device drains, and one
-// window is one fill task, so the windows in flight are the generator's
-// parallelism and the device's queue at once -- one number, and no
-// arena reading separate from it. So the two candidates share the same
-// windows and the reading is which of them held them longer.
+// Writing, one window is one fill task, so the windows in flight are
+// the generator's parallelism and the device's queue at once: the two
+// candidates share that denominator, the reading is which of them held
+// the windows longer, and there is no arena line because the arena and
+// the depth are one number here.
 //
-// starved is not printed on either side. Reading, it counts "no free
-// window", which a run whose pool is the constraint spends most of its
-// wall clock in, so it is not the pool-starvation measure it reads like.
-// Writing, it is only counted where the depth is at least the
-// generator's parallelism, which is the configuration a
-// generator-limited run is NOT in.
+// starved is not printed: it is only counted where the depth is at
+// least the generator's parallelism, which is the configuration a
+// generator-limited run is not in.
 void report_write_diagnosis(const blake3pp::diagnosis& r, unsigned threads) {
   if (const auto why = undiagnosable(r, "blake3ppgen", "writes",
                                      "nothing was written through the pipeline, so there is "
@@ -194,6 +193,80 @@ int write_failed() {
   return b3tool::exit_failure;
 }
 
+// --verify: compares FILE with the stream from its current position, a
+// chunk at a time, and prints one verdict line: OK, the first offset at
+// which the file differs (with that byte's offset in the stream), or
+// where the file ends short of `length` or runs past it. With no length
+// the file's own size is checked. Exit 0 when the file holds exactly the
+// stream, 1 when it does not or cannot be read.
+template <class Fill>
+int verify_file(const std::string& path, std::optional<std::uint64_t> length,
+                std::uint64_t seek, std::size_t chunk, Fill&& fill) {
+  b3cli::input_file in;
+  std::error_code ec;
+  const std::uintmax_t size = std::filesystem::file_size(path, ec);
+  if (!ec && !in.open(path)) {
+    ec = in.error();
+  }
+  if (ec) {
+    println(stderr, "blake3ppgen: {}: cannot read: {}", path, ec.message());
+    return b3tool::exit_failure;
+  }
+  const std::uint64_t want = length ? *length : size;
+  // BLAKE3's output is at most 2^64 - 1 bytes.
+  if (want > std::numeric_limits<std::uint64_t>::max() - seek) {
+    println(stderr, "blake3ppgen: --seek {} with {} bytes runs past the end "
+            "of BLAKE3's output", seek, want);
+    return b3tool::exit_usage;
+  }
+  std::vector<std::byte> expected(chunk);
+  std::vector<std::byte> got(chunk);
+  for (std::uint64_t at = 0; at < want;) {
+    const std::size_t n = static_cast<std::size_t>(
+        std::min<std::uint64_t>(chunk, want - at));
+    const std::size_t read = in.read(std::span{got}.first(n));
+    if (read < n && in.error()) {
+      println(stderr, "blake3ppgen: {}: read error at offset {}: {}", path,
+              at + read, in.error().message());
+      return b3tool::exit_failure;
+    }
+    const std::span<const std::byte> file_bytes = std::span{got}.first(read);
+    const std::span<std::byte> stream_bytes = std::span{expected}.first(n);
+    fill(stream_bytes);
+    const auto diff = std::ranges::mismatch(file_bytes, stream_bytes);
+    if (diff.in1 != file_bytes.end()) {
+      const std::uint64_t off =
+          at + static_cast<std::uint64_t>(diff.in1 - file_bytes.begin());
+      println(stdout, "{}: FAILED at offset {} (stream offset {})", path, off,
+              seek + off);
+      return b3tool::exit_failure;
+    }
+    if (read < n) {
+      println(stdout, "{}: FAILED, ends at offset {} of {}", path, at + read,
+              want);
+      return b3tool::exit_failure;
+    }
+    at += n;
+  }
+  if (length) {
+    // One byte past the length: the file is longer, ends here, or fails
+    // to read, which is not the same as ending.
+    std::byte extra;
+    const std::size_t more = in.read(std::span{&extra, 1});
+    if (in.error()) {
+      println(stderr, "blake3ppgen: {}: read error at offset {}: {}", path,
+              want, in.error().message());
+      return b3tool::exit_failure;
+    }
+    if (more != 0) {
+      println(stdout, "{}: FAILED, longer than {} bytes", path, want);
+      return b3tool::exit_failure;
+    }
+  }
+  println(stdout, "{}: OK", path);
+  return 0;
+}
+
 int run_main(int argc, char** argv) {
   b3tool::tool_startup();
   std::string seed;
@@ -202,6 +275,7 @@ int run_main(int argc, char** argv) {
   std::string length_text = "inf";
   std::string seek_text = "0";
   std::string output = "-";
+  std::string verify;
   bool hex = false;
   bool no_direct = false;
   bool no_async = false;
@@ -219,6 +293,8 @@ int run_main(int argc, char** argv) {
   CLI::App app{
       "Deterministic seekable byte stream from BLAKE3 extended output.\n"
       "The same seed always yields the same stream; --seek is O(1)."};
+  app.set_version_flag("--version",
+                       [] { return b3tool::version_text("blake3ppgen"); });
 
   // seed
   auto* seed_opt = app.add_option("--seed", seed, "seed string");
@@ -234,6 +310,8 @@ int run_main(int argc, char** argv) {
   auto* output_opt = app.add_option("--output", output, "write to FILE via direct async I/O (io_uring or IOCP where available) instead of stdout");
   hex_flag->excludes(output_opt);
   output_opt->excludes(hex_flag);
+  app.add_option("--verify", verify, "compare FILE with the stream instead of writing it: report the first offset that differs; without --length, check the file's whole size")
+      ->excludes(output_opt)->excludes(hex_flag);
 
   app.add_flag("--no-direct", no_direct, "with --output: no direct I/O (write through the page cache)")->needs(output_opt);
   app.add_flag("--no-async", no_async, std::format("with --output: write synchronously ({})", b3tool::no_async_note(blake3pp::io_direction::write)))->needs(output_opt);
@@ -245,9 +323,15 @@ int run_main(int argc, char** argv) {
   app.add_flag("--diag", diag, "report on stderr which side limited the run (the generator or the device); needs --output and --length on the pipelined path")->needs(output_opt);
   app.add_option("--window", window_bytes, "with --output: write buffer size in MiB (default: 8 MiB with --threads 1; otherwise 4 MiB with --length, or without it 4 MiB per generator thread up to 64 MiB)")->transform(b3tool::mib_to_bytes)->needs(output_opt);
   app.add_option("--qd", qd, "with --output: write buffers in flight (default: one per generator thread with --length and more than one thread, otherwise 2; the writer clamps it to its range)")->needs(output_opt);
-  app.add_flag("-v,--verbose", verbose, "report the engaged write backend on stderr");
+  app.add_flag("-v,--verbose", verbose, "report on stderr the kernel, the threads and the engaged write backend");
   app.add_option("--threads", threads, "generator threads (1 = sequential; default: all)")->check(b3tool::at_least_one_thread)->default_str(b3tool::threads_default_str());
-  CLI11_PARSE(app, argc, argv);
+  // CLI11 exits with a code of its own per error type; a wrong invocation
+  // exits exit_usage like every other, and --help and --version exit 0.
+  try {
+    app.parse(argc, argv);
+  } catch (const CLI::ParseError& e) {
+    return app.exit(e) == 0 ? 0 : b3tool::exit_usage;
+  }
 
   std::optional<std::uint64_t> length;
   std::uint64_t seek = 0;
@@ -260,6 +344,10 @@ int run_main(int argc, char** argv) {
     seek = *seek_to;
   } catch (const std::exception& e) {
     println(stderr, "blake3ppgen: {}", e.what());
+    return b3tool::exit_usage;
+  }
+  if (!verify.empty() && app.count("--length") != 0 && !length) {
+    println(stderr, "blake3ppgen: --verify needs a finite --length");
     return b3tool::exit_usage;
   }
   budget remaining(length);
@@ -277,14 +365,15 @@ int run_main(int argc, char** argv) {
   const std::size_t parallel_buffer =
       threads > max_buffer / segment ? max_buffer : threads * segment;
 
-  // Seed ingestion: the hasher carries the mode, and a seed file streams
-  // into it on the same pool that will generate the output.
+  // Seed ingestion: the hasher carries the mode, and a seed file large
+  // enough to fan out streams into it on the same pool that will generate
+  // the output; a smaller one leaves the pool unstarted.
   blake3pp::hasher h = context.empty()
                            ? blake3pp::hasher{}
                            : blake3pp::hasher::derive_key(context);
   if (!seed_file.empty()) {
     std::error_code ec;
-    if (pool.parallel()) {
+    if (pool.parallel() && b3tool::worth_a_pool(seed_file)) {
       blake3pp::update_file(h, seed_file, pool.scheduler(), ec);
     } else {
       blake3pp::update_file(h, seed_file, ec);
@@ -313,6 +402,24 @@ int run_main(int argc, char** argv) {
     }
   };
 
+  if (verbose) {
+    println(stderr, "blake3ppgen: kernel {}, {} thread{}",
+            blake3pp::to_string(h.selected_arch()), threads,
+            threads == 1 ? "" : "s");
+  }
+  if (!verify.empty()) {
+    return verify_file(verify, length, seek, parallel_buffer, fill);
+  }
+
+  // The write options both file sinks start from; each sets its own
+  // window, depth and trace.
+  const blake3pp::file_write_options base_wopts{
+      .direct_io = !no_direct,
+      .async = !no_async,
+      .offload_submit = !inline_submit,
+      .ioring = !no_ioring,
+      .waive_zero_fill = waive_zero_fill};
+
   if (output != "-" && pool.parallel() && remaining.total()) {
     // File sink, pipelined: windows are filled on the pool and written
     // by the driver, overlapping generation with the device instead of
@@ -324,12 +431,7 @@ int run_main(int argc, char** argv) {
     // sequential. The parallelism is the windows in flight, and a fan-out
     // nested inside a pool agent would deadlock a one-thread pool.
     try {
-      blake3pp::file_write_options wopts;
-      wopts.direct_io = !no_direct;
-      wopts.async = !no_async;
-      wopts.offload_submit = !inline_submit;
-      wopts.ioring = !no_ioring;
-      wopts.waive_zero_fill = waive_zero_fill;
+      blake3pp::file_write_options wopts = base_wopts;
       // One window per thread, each one segment, so every thread has a
       // window to generate into. The depth is this pool's size: the
       // library's automatic depth counts the machine's threads.
@@ -420,12 +522,7 @@ int run_main(int argc, char** argv) {
     // the only one for a length the generator decides (--length omitted),
     // which the pipelined form cannot preallocate.
     try {
-      blake3pp::file_write_options wopts;
-      wopts.direct_io = !no_direct;
-      wopts.async = !no_async;
-      wopts.offload_submit = !inline_submit;
-      wopts.ioring = !no_ioring;
-      wopts.waive_zero_fill = waive_zero_fill;
+      blake3pp::file_write_options wopts = base_wopts;
       if (window_bytes > 0) {
         wopts.window_bytes = window_bytes;
       } else if (pool.parallel()) {
@@ -471,11 +568,15 @@ int run_main(int argc, char** argv) {
   // No larger than what --length leaves to write.
   std::vector<std::byte> buf(remaining.take(
       pool.parallel() ? parallel_buffer : b3tool::stream_buffer_bytes));
+  // With --hex, the text of one buffer, written into the same storage
+  // every time.
+  std::vector<char> text(hex ? 2 * buf.size() : 0);
   while (!remaining.exhausted()) {
     const std::size_t take = remaining.take(buf.size());
     fill(std::span{buf}.first(take));
     if (hex) {
-      const std::string line = blake3pp::to_hex(std::span{buf}.first(take));
+      const std::span<char> line = std::span{text}.first(2 * take);
+      blake3pp::to_hex(std::span{buf}.first(take), line);
       if (std::fwrite(line.data(), 1, line.size(), stdout) != line.size()) {
         return write_failed();
       }

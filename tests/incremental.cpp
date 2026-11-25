@@ -12,6 +12,7 @@
 #include <blake3pp/blake3pp.hpp>
 #include <doctest/doctest.h>
 
+#include "spec_input.hpp"
 #include "kernel/kernel.hpp"
 
 namespace {
@@ -22,13 +23,7 @@ namespace {
   return blake3pp::to_string(a);
 }
 
-std::vector<std::byte> make_input(std::size_t len) {
-  std::vector<std::byte> v(len);
-  for (std::size_t i = 0; i < len; ++i) {
-    v[i] = static_cast<std::byte>(i % 251);
-  }
-  return v;
-}
+using b3test::make_input;
 
 TEST_SUITE("incremental") {
 

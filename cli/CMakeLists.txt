@@ -58,6 +58,9 @@ add_custom_target(help_docs
 # smoketest.cmake).
 # A sanitizer's shadow memory does not fit the address-space limit that
 # gen_short_buffer runs under.
+# file_lists writes a NUL-separated list through Python, which CMake
+# script mode cannot write; the case skips that part without it.
+find_package(Python3 COMPONENTS Interpreter)
 if(CMAKE_CXX_FLAGS MATCHES "-fsanitize")
   set(b3_sanitized ON)
 else()
@@ -67,11 +70,13 @@ foreach(case version engines empty_stdin stdin_parallel stdin_diag sum_diag_file
     gen_diag_trace trace_inputs
     batch_no_async
     check_roundtrip check_batched check_empty_list check_crlf check_names
-    check_escaped_line check_nonhex check_counts utf8_names check_utf8_list
+    check_escaped_line check_nonhex check_counts check_quiet digest_forms
+    file_lists verbose_settings arena
+    utf8_names check_utf8_list
     gen_utf8_names length_prefix
-    keyed_roundtrip derive_key gen_deterministic gen_seek gen_threads
+    keyed_roundtrip derive_key gen_deterministic gen_seek gen_verify gen_threads
     gen_output gen_seed_file gen_short_buffer sum_alloc_failure
-    sum_batch_release
+    sum_batch_release batch_boundary
     trace_write_failure sum_errors
     key_forms gen_errors)
   add_test(NAME cli_${case}
@@ -84,7 +89,11 @@ foreach(case version engines empty_stdin stdin_parallel stdin_diag sum_diag_file
       # script-mode driver must carry it explicitly for cross builds.
       "-DEMULATOR=${CMAKE_CROSSCOMPILING_EMULATOR}"
       "-DSANITIZED=${b3_sanitized}"
+      "-DPYTHON=${Python3_EXECUTABLE}"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/smoketest.cmake")
+  # The tools run on --threads 4; see the root CMakeLists.
+  set_tests_properties(cli_${case} PROPERTIES
+    ${_blake3pp_threaded_test_properties})
 endforeach()
 
 # A standard input in O_NONBLOCK mode, driven from Python because CMake
@@ -93,12 +102,13 @@ endforeach()
 # interpreter is named by path: ctest runs a command that names a target
 # under the emulator, which would hand Python to node.
 if(NOT WIN32)
-  find_package(Python3 COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)
     add_test(NAME cli_stdin_nonblock
       COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/stdin_nonblock.py"
         "${CMAKE_CURRENT_BINARY_DIR}/smoke-stdin_nonblock"
         "$<TARGET_FILE:blake3ppsum>" ${CMAKE_CROSSCOMPILING_EMULATOR})
+    set_tests_properties(cli_stdin_nonblock PROPERTIES
+      ${_blake3pp_threaded_test_properties})
   endif()
 endif()
 
@@ -128,6 +138,7 @@ if(TARGET pipe_pump AND NOT CMAKE_CROSSCOMPILING)
     # ctest cannot see the tools it drives: they are named as required
     # files, and a build that left them out reports Not Run.
     set_tests_properties(cli_fault_${case} PROPERTIES
+      ${_blake3pp_threaded_test_properties}
       SKIP_REGULAR_EXPRESSION "skipped:"
       REQUIRED_FILES "$<TARGET_FILE:blake3ppsum>;$<TARGET_FILE:blake3ppgen>;$<TARGET_FILE:pipe_pump>;$<TARGET_FILE:pipe_drain>;$<TARGET_FILE:pipe_rux>")
   endforeach()

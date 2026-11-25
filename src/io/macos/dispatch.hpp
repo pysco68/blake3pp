@@ -31,12 +31,13 @@
 #include <system_error>
 #include <utility>
 
+#include "io/completion_context.hpp"
 #include "io/fd.hpp"
 #include "io/io_context.hpp"
 #include "io/ladder.hpp"
 #include "io/lanes.hpp"
+#include "io/offset.hpp"
 #include "io/options.hpp"
-#include "io/completion_context.hpp"
 #include "io/posix/file.hpp"
 
 namespace blake3pp::detail::io_impl {
@@ -60,14 +61,14 @@ inline bool preallocate(int fd, std::uint64_t len) noexcept {
   st.fst_flags = F_ALLOCATECONTIG;
   st.fst_posmode = F_PEOFPOSMODE;
   st.fst_offset = 0;
-  st.fst_length = static_cast<off_t>(len);
+  st.fst_length = os_offset<::off_t>(len);
   if (::fcntl(fd, F_PREALLOCATE, &st) == -1) {
     st.fst_flags = F_ALLOCATEALL;
     if (::fcntl(fd, F_PREALLOCATE, &st) == -1) {
       return false;
     }
   }
-  return ::ftruncate(fd, static_cast<off_t>(len)) == 0;
+  return ::ftruncate(fd, os_offset<::off_t>(len)) == 0;
 }
 
 // A dispatch group, owned: async() queues work onto GCD's global pool
@@ -151,7 +152,7 @@ class gcd_engine {
     // Trims a preallocation back to what was written. Harmless when
     // nothing was preallocated, which is what a reader's file is.
     void set_size(std::uint64_t bytes) {
-      if (::ftruncate(fd_plain(), static_cast<off_t>(bytes)) != 0) {
+      if (::ftruncate(fd_plain(), os_offset<::off_t>(bytes)) != 0) {
         throw_errno("ftruncate");
       }
     }

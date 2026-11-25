@@ -21,7 +21,7 @@
 //     against. Byte order does not matter to a drain, which is what makes
 //     concurrent reads on one handle legitimate here.
 //   * --watch: one reader that probes an empty pipe before it reads,
-//     through the library's own stream_watch (detail/stream_watch.hpp)
+//     through the library's own stream_watch (detail/drivers/stream_watch.hpp)
 //     -- by default a 16 us budget that grows on a catch and halves on a
 //     time-out, one probe per microsecond; --budget and --interval set
 //     the two. There is no readiness wait on a Windows anonymous pipe, so
@@ -77,7 +77,7 @@
 #include "cli_ranges.hpp"
 
 #include <blake3pp/detail/cpu_relax.hpp>
-#include <blake3pp/detail/stream_watch.hpp>
+#include <blake3pp/detail/drivers/stream_watch.hpp>
 
 #include "pipe_os.hpp"
 

@@ -109,3 +109,12 @@ half of each pair lives in the header that owns the dependency.
 The two I/O headers exist only when the library is built with
 `BLAKE3PP_WITH_IO=ON` (the default); see
 [Freestanding and RTOS builds](freestanding.md).
+
+The internal headers under `include/blake3pp/detail/` follow the same
+line:
+
+- `exec/`, `pipeline/` and `async/` may name an execution provider;
+- `plan/`, `drivers/`, `io/` and the folder's top level never do.
+
+The test build compiles each checked header on its own; a header that
+reaches a provider through `exec/ex.hpp` fails it.

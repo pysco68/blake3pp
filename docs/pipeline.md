@@ -267,8 +267,9 @@ the next ones. One number cannot serve both, so `queue_depth` is what the
 device sees and a window budget is what buys the windows behind it.
 
 On a fast device the budget is the larger of the two levers. Measured on
-the four-drive PCIe 5 stripe (32 threads, 64 GiB file, cold, the depth
-held at four reads so the two axes are separate):
+the four-drive PCIe 5 stripe (AMD EPYC 8124P, md raid0 over four NVMe,
+xfs, Linux 7.0; 32 threads, 64 GiB file, cold, the depth held at four
+reads so the two axes are separate):
 
 | window | arena | GiB/s | pool busy |
 | --- | --- | --- | --- |
@@ -293,16 +294,53 @@ third of its 32 threads waiting for the device.
 The return flattens at a window count rather than at a number of bytes --
 eight windows at 64 MiB, sixteen at 8 MiB -- and that is what a byte
 budget alone gets wrong: divided by a 64 MiB window, 128 MiB buys four
-windows, 19% below eight. Narrowing the pool shows whose appetite it is. On
-sixteen threads the same 8 MiB row saturates at eight windows and gains
-nothing above it, the pool sitting at 98%, where 32 threads stand at 54%
-on four windows and keep gaining to sixteen.
+windows, 19% below eight. Narrowing the pool shows whose appetite it is,
+the same 8 MiB row on half the machine:
+
+| threads | arena | GiB/s | pool busy |
+| --- | --- | --- | --- |
+| 32 | 32 MiB (4 windows) | 30.2 | 54% |
+| 32 | 64 MiB (8 windows) | 37.8 | 71% |
+| 32 | 128 MiB (16 windows) | 38.9 | 75% |
+| 32 | 256 MiB (32 windows) | 39.5 | 76% |
+| 16 | 32 MiB (4 windows) | 31.0 | 88% |
+| 16 | 64 MiB (8 windows) | 36.1 | 98% |
+| 16 | 128 MiB (16 windows) | 35.0 | 99% |
+| 16 | 256 MiB (32 windows) | 34.6 | 99% |
+
+Sixteen threads are nearly saturated on four windows, saturated on eight,
+and cannot use more; 32 stand at 54% on four and keep gaining to sixteen.
+The 16-thread arms are the noisiest of these runs (the two passes of the
+eight-window cell read 34.6 and 37.5): the flatness above eight windows
+survives that, the exact plateau figure does not.
 
 So the count follows the pool it feeds: one window per four hardware
 threads, floored at 128 MiB and capped at 2 GiB, past which the stripe's
-figure declines. A device that is already
-saturated gains nothing from any of it, and on one of those the arena is
-memory spent for no return.
+figure declines. A device that is already saturated gains nothing from any
+of it, and on one of those the arena is memory spent for no return.
+
+The queue depth is the smaller lever, and its default of four was set on
+the same stripe (32 GiB file, best of 2 per cell). Cells of equal depth
+times window agree within 0.8 GiB/s at 512 MiB in flight and within 1.0 at
+1 GiB, but the spread is 2.4 at 128 MiB and 3.6 at 256 MiB, so the two
+axes are interchangeable only at the top of the surface. Neither
+single-axis step from 8 MiB x 4 is worth taking: 8 MiB x 16 reads 36.8
+GiB/s and 64 MiB x 4 reads 37.2 against 37.4 for the default, while
+8 MiB x 32 reads 40.8 on the same row. The best cell is 64 MiB x 16 at
+1 GiB in flight; past 2 GiB the figure is flat to worse and the raw device
+rate declines. On a single 9 GiB/s local NVMe (GCP z3-highmem-22) the
+8-64 MiB x 4-32 grid lands within 9.02-9.04 GiB/s in fifteen of sixteen
+cells, the sixteenth 8.88 at 64 MiB x qd 32: geometry buys nothing there.
+
+What a larger window is worth at depth four is the device's gain, and the
+no-hashing control arm shows it. Reading 64 GiB cold through O_DIRECT with
+no hash anywhere in the run, the stripe alone delivers 36.5-38.0 GiB/s at
+8 MiB x 4 (32 MiB outstanding), 46.4-46.7 at 64 MiB x 4 (256 MiB) and
+53.8-53.9 at 1 GiB outstanding. The pipeline over it reads 38.0-39.3 and
+45.1-45.9 at the first two, 102-106% and 97-99% of the control, with the
+driver thread busy 2-7% of its own time at either size. The window is
+worth 25% to the device at a depth of four, and a larger default window
+would recover nothing of the pipeline's.
 
 The third bound is why the pipeline cannot reach a state where no window
 may start. A full window reserves the one node it will insert; an edge

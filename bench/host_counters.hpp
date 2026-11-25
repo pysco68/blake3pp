@@ -6,6 +6,7 @@
 // best effort and says so through its result; nothing passes or fails on
 // them.
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -18,6 +19,7 @@
 #include <sstream>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #if defined(__linux__)
@@ -84,24 +86,43 @@ inline bool drop_caches() {
 #endif
 }
 
-// best_seconds with the cache dropped before every rep, outside the
-// timed region. Without the per-rep drop, a --no-direct run's first rep
-// warms the page cache and every later rep reports RAM speed. before and
-// after run around each rep, outside the timed region too.
+// The fastest rep's seconds, which a row reports, and the last rep's,
+// which is the one a trace or a counter read around each rep describes.
+struct rep_times {
+  double best = 1e100;
+  double last = 0.0;
+};
+
+// reps timed runs of fn with the cache dropped before every rep, outside
+// the timed region. Without the per-rep drop, a --no-direct run's first
+// rep warms the page cache and every later rep reports RAM speed. before
+// and after run around each rep, outside the timed region too.
 template <class F, class Before = void (*)(), class After = void (*)()>
-double best_cold_seconds(
+rep_times cold_rep_times(
     int reps, bool cold, F&& fn, Before&& before = [] {},
     After&& after = [] {}) {
-  double best = 1e100;
+  rep_times t;
   for (int r = 0; r < reps; ++r) {
     if (cold) {
       drop_caches();
     }
     before();
-    best = std::min(best, b3tool::best_seconds(1, /*warmup=*/false, fn));
+    t.last = b3tool::best_seconds(1, /*warmup=*/false, fn);
+    t.best = std::min(t.best, t.last);
     after();
   }
-  return best;
+  return t;
+}
+
+// The same, when only the fastest rep matters.
+template <class F, class Before = void (*)(), class After = void (*)()>
+double best_cold_seconds(
+    int reps, bool cold, F&& fn, Before&& before = [] {},
+    After&& after = [] {}) {
+  return cold_rep_times(reps, cold, std::forward<F>(fn),
+                        std::forward<Before>(before),
+                        std::forward<After>(after))
+      .best;
 }
 
 // CPU ticks (user + system) of the kernel's io_uring worker threads,

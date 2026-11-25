@@ -17,6 +17,7 @@
 #include "io/fd.hpp"
 #include "io/io_context.hpp"
 #include "io/ladder.hpp"
+#include "io/offset.hpp"
 #include "io/options.hpp"
 #include "io/sync_context.hpp"
 
@@ -29,12 +30,12 @@ namespace blake3pp::detail::io_impl {
 // 64-bit call each platform offers.
 inline int seek64(std::FILE* f, std::uint64_t off) noexcept {
 #if defined(_MSC_VER)
-  return _fseeki64(f, static_cast<__int64>(off), SEEK_SET);
+  return _fseeki64(f, os_offset<__int64>(off), SEEK_SET);
 #elif defined(_WIN32)
-  return fseeko64(f, static_cast<off64_t>(off), SEEK_SET);
+  return fseeko64(f, os_offset<off64_t>(off), SEEK_SET);
 #else
   // POSIX, including macOS and Emscripten (musl's off_t is always 64-bit).
-  return ::fseeko(f, static_cast<::off_t>(off), SEEK_SET);
+  return ::fseeko(f, os_offset<::off_t>(off), SEEK_SET);
 #endif
 }
 
@@ -59,8 +60,9 @@ class stdio_source {
 
   stdio_source(const std::filesystem::path& path,
                const file_open_options& how) {
-    // The Microsoft CRT deprecates std::fopen in favour of fopen_s, which
-    // opens without sharing; std::fopen is the call this source means.
+    // The Microsoft CRT deprecates fopen and _wfopen in favour of fopen_s
+    // and _wfopen_s, which open without sharing; the sharing open is the
+    // call this source means.
 #if defined(__clang__)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"

@@ -247,18 +247,17 @@ struct driver_stats {
   /// starved is not the same measure and does not substitute for
   /// it: see the note on that field.
   std::chrono::nanoseconds agent_busy;
-  /// The shortest of those per-transfer times, which is the device
-  /// serving one transfer with nothing queued ahead of it. Zero when
-  /// nothing landed, and zero where the driver cannot attribute.
+  /// The shortest of those per-transfer times. Zero when nothing landed,
+  /// and zero where the driver cannot attribute.
   ///
-  /// It is what makes the mean readable. A queue's latency is
+  /// It is the baseline the mean is read against. A queue's latency is
   /// proportional to its depth by construction, so device_wait /
   /// transfers_landed alone cannot say whether the device was the
-  /// constraint: against this it can. A mean at depth times this is a
-  /// queue that was full for the run, and the device is the wall; a mean
-  /// at this is a device that served every transfer alone and had
-  /// capacity to spare, whatever the mean's absolute size. Counted on
-  /// every run, at one comparison per transfer.
+  /// constraint. A mean near depth times this reads as a queue that was
+  /// full for the run; a mean near this reads as a device with nothing
+  /// queued behind each transfer. Both are inferences from the run's own
+  /// timings, not observations of the device's queue. Counted on every
+  /// run, at one comparison per transfer.
   std::chrono::nanoseconds device_wait_min;
   /// The most transfers the I/O engine could have at the device at once:
   /// the queue depth in force where an asynchronous engine carried the
@@ -499,7 +498,7 @@ static_assert(tracer<buffer_tracer>);
 /// separate (diagnosis::first and diagnosis::second).
 ///
 /// Enumerators are appended, never inserted, reordered or renamed, the
-/// same rule detail/arch.def and detail/io_engine.def follow: a caller
+/// same rule detail/arch.def and detail/io/io_engine.def follow: a caller
 /// may switch over this against a library build it did not compile.
 enum class bottleneck {
   /// The pool was saturated. The hash is the constraint and I/O geometry
@@ -589,30 +588,20 @@ struct diagnosis {
   /// wall clock whenever more than one is waiting, so a share of it means
   /// nothing.
   std::chrono::duration<double, std::nano> mean_lane_wait{};
-  /// How full the device's queue was, as a share of device_depth.
-  /// 1.0 is a queue that was full for the run, so the device's latency
-  /// is at its ceiling here and the device is the wall; 1/depth is a
-  /// device that served every transfer alone and had capacity to spare.
+  /// How full the device's queue was, as a share of device_depth: 1.0
+  /// reads as a queue that was full for the run, 1/depth as a device
+  /// that served every transfer alone.
   ///
-  /// Measured as the summed transfer time over the depth times the
-  /// wall clock -- the average transfers outstanding, over the slots
-  /// there were -- with one correction. A device whose mean
-  /// per-transfer time is its own minimum never put one transfer
-  /// behind another, however many were outstanding at it: it is
-  /// propagating rather than working, its server has capacity to
-  /// spare, and concurrency rather than the device is what the run is
-  /// short of. That case reads as the one unqueued slot it is.
-  ///
-  /// The minimum is why the mean is readable at all: a queue's latency
-  /// is proportional to its depth by construction, so a latency
-  /// compared against anything but its own unqueued value says
-  /// nothing.
-  ///
-  /// The minimum alone is not enough either. A device that saturates
-  /// below the depth in force serves no transfer alone after the first,
-  /// so its mean sits well under depth times the minimum while its queue
-  /// is full the whole run. The mean over the minimum is therefore the
-  /// no-queueing test, and the share of slots is the how-queued measure.
+  /// Computed as the summed transfer time over depth times the wall
+  /// clock, the average transfers outstanding over the slots there were,
+  /// with one correction: a run whose mean per-transfer time is within
+  /// bands::tie of its own minimum (device_unqueued) is read as one
+  /// unqueued slot, whatever the slots showed. The minimum is the only
+  /// baseline the mean can be read against, since a queue's latency is
+  /// proportional to its depth; the share of slots is what the minimum
+  /// alone cannot give, since a device that saturates below the depth in
+  /// force serves no transfer alone after the first. Both are inferences
+  /// from the run's timings; the device's internal queue is not observed.
   double device_queued = 0.0;
   /// Writing, the share of the windows in flight the device held, which
   /// is directly comparable with fill_busy: a window is either being
@@ -632,22 +621,20 @@ struct diagnosis {
   std::uint64_t windows_used = 0;
   std::uint64_t windows_planned = 0;
   std::size_t window_bytes = 0;
-  /// Bytes the run kept outstanding at the device: the depth times the
-  /// window. This is the quantity a device responds to, and the depth
-  /// alone does not state it -- a full queue of four 8 MiB reads is
-  /// 32 MiB outstanding and a full queue of four 64 MiB reads is 256,
-  /// and a striped volume answers the two differently. Measured on a
-  /// four-drive PCIe 5 stripe with no hashing in the picture, reading
-  /// 64 GiB cold through O_DIRECT: 36.5-38.0 GiB/s at 32 MiB
-  /// outstanding, 46.4-46.7 at 256 MiB, 53.8-53.9 at 1 GiB. So a
-  /// device-limited reading is a reading at this number, and a reader
-  /// who is not told it cannot tell a device at its ceiling from a
-  /// device answering a narrow geometry.
+  /// Nominal bytes outstanding at the device: device_depth times the
+  /// window. Actual occupancy is lower while the queue ramps up or
+  /// drains and for a short final window. Reported because the depth
+  /// alone does not state what a device responds to: four 8 MiB reads
+  /// outstanding are 32 MiB and four 64 MiB reads are 256, and a striped
+  /// volume answers the two differently (docs/pipeline.md, "Admission,
+  /// and the two bounds"). A device-limited reading is a reading at this
+  /// number.
   std::uint64_t bytes_in_flight = 0;
-  /// The device never put one transfer behind another: its mean
-  /// per-transfer time is within the tie band of its own minimum. Its
-  /// server had capacity to spare whatever its queue looked like, so
-  /// concurrency rather than the device is what the run was short of.
+  /// Heuristic: the run's mean per-transfer time is within bands::tie of
+  /// its own minimum, which the classifier reads as a device that queued
+  /// nothing behind any transfer and had capacity to spare. The device's
+  /// internal queue is not observed; a device whose latency does not
+  /// grow with its queue reads the same way.
   bool device_unqueued = false;
   /// Reading: the run filled its arena and the arena is no wider than
   /// the queue depth, so every window the pool holds is a read slot the

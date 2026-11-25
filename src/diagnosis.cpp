@@ -9,7 +9,7 @@
 //
 // Out of line because the two entry points run once at the end of a run,
 // never per window, and <blake3pp/trace.hpp> is on the include path of
-// detail/compress.hpp and the umbrella header. The declarations and the
+// detail/pipeline/compress.hpp and the umbrella header. The declarations and the
 // contract are there; the band comparisons are here.
 
 #include <algorithm>
@@ -32,10 +32,9 @@ using fractional_ns = std::chrono::duration<double, std::nano>;
                                           : 0.0;
 }
 
-// Whether the device ever put one transfer behind another, from a
-// diagnosis whose mean and minimum are already filled in. A mean within
-// the tie band of the minimum is a server that served every transfer as
-// if it were alone.
+// The no-queueing heuristic (diagnosis::device_unqueued), from a
+// diagnosis whose mean and minimum are already filled in: a mean within
+// the tie band of its own minimum.
 [[nodiscard]] bool unqueued(const diagnosis& r, const bands& b) noexcept {
   return r.min_service > std::chrono::nanoseconds::zero() &&
          r.mean_service <= fractional_ns(r.min_service) * (1.0 + b.tie);
@@ -52,8 +51,7 @@ using fractional_ns = std::chrono::duration<double, std::nano>;
       static_cast<double>(std::max<unsigned>(1, r.device_depth));
   const double by_wall =
       std::clamp(share(device_wait, wall * depth), 0.0, 1.0);
-  // Nothing was ever queued behind anything: one slot's worth, whatever
-  // the slots showed.
+  // Read as unqueued: one slot's worth, whatever the slots showed.
   return r.device_unqueued ? std::min(by_wall, 1.0 / depth) : by_wall;
 }
 
@@ -144,9 +142,9 @@ diagnosis diagnose_read(const driver_stats& d,
   } else if (r.arena_is_depth) {
     r.label = bottleneck::arena;
   } else if (r.device_unqueued) {
-    // Neither end busy, the arena wider than the queue, and no transfer
-    // ever behind another: the pool had windows to spare, the device's
-    // server had capacity to spare, and what the run never had more of
+    // Neither end busy, the arena wider than the queue, and the timings
+    // read as unqueued: the pool had windows to spare, the device by this
+    // reading had capacity to spare, and what the run never had more of
     // is bytes outstanding. Naming the device or the hash here would
     // name the two candidates this run has already ruled out.
     r.label = bottleneck::in_flight;

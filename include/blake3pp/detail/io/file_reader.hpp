@@ -1,18 +1,12 @@
 #pragma once
 
-// The portable boundary over OS-native file reading. One interface, the
-// fastest backend the platform and filesystem allow, decided at runtime:
-//
-//   Linux:  io_uring + O_DIRECT (async, page-cache-bypassing) with graceful
-//           per-feature fallback (no O_DIRECT support -> buffered io_uring;
-//           no io_uring -> synchronous pread)
-//   Windows: IOCP + FILE_FLAG_NO_BUFFERING (async, page-cache-bypassing)
-//           with the same per-feature fallback (no port -> sync ReadFile)
-//   macOS:  GCD (libdispatch pool) + F_NOCACHE (async, page-cache-
-//           bypassing for uncached data; already-cached pages still come
-//           from RAM) with the same fallback (no async -> sync pread)
-//   POSIX:  synchronous pread
-//   other:  buffered stdio
+// The portable boundary over OS-native file reading: one interface over
+// the fastest backend the platform and the filesystem allow, decided at
+// runtime. src/io/native.hpp names the backend each OS gets (io_uring,
+// the Windows I/O ring or completion port, libdispatch, FreeBSD AIO,
+// POSIX pread, or stdio), each backend's header says what it degrades
+// to when the cache bypass or the asynchronous facility is refused, and
+// backend() names the engine a reader actually engaged.
 //
 // The model: the file is a sequence of fixed-size windows. queue_depth
 // buffers are allocated once at construction, and that is the only
@@ -34,7 +28,8 @@
 #include <span>
 #include <string_view>
 
-#include <blake3pp/detail/io_geometry.hpp>
+#include <blake3pp/detail/drivers/driver.hpp>
+#include <blake3pp/detail/plan/io_geometry.hpp>
 
 namespace blake3pp::detail {
 
@@ -44,17 +39,12 @@ struct file_reader_options {
   std::size_t window_bytes = default_window_bytes;
   unsigned queue_depth = default_queue_depth;  // clamped by clamp_queue_depth
   bool direct_io = true;     // try O_DIRECT; silently degrade if refused
-  bool async = true;         // try io_uring; silently degrade if refused
-  // Issue each read on the kernel's worker threads (io_uring: IOSQE_ASYNC)
-  // rather than inline in the submit call. Issuing a large direct read is
-  // real CPU work (pinning pages, building and queueing the bios) that
-  // otherwise lands on the thread that also waits for the hash; see
-  // src/io/linux/io_uring.hpp. Ignored by backends without the notion.
-  bool offload_submit = true;
-  // Windows: prefer the I/O ring (Windows 11) over the completion port
-  // where the machine has one; off selects the port. The engaged rung is
+  // The engine to try. offload_submit matters most for reads: issuing a
+  // large direct read is real CPU work (pinning pages, building and
+  // queueing the bios) that would otherwise land on the thread that also
+  // waits for the hash; see src/io/linux/io_uring.hpp. The engaged rung is
   // in backend().
-  bool ioring = true;
+  io_engine_options engine{};
 };
 
 class file_reader {

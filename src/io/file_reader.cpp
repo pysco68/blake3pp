@@ -6,7 +6,7 @@
 // the window/slot machine over it. Runtime degradation (O_DIRECT refused
 // -> buffered, async engine refused -> sync) happens inside the contexts.
 
-#include <blake3pp/detail/file_reader.hpp>
+#include <blake3pp/detail/io/file_reader.hpp>
 
 #include <cstdint>
 #include <filesystem>

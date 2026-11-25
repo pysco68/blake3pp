@@ -1,13 +1,12 @@
 #pragma once
 
-// The threads that perform blocking transfers off the polling thread
-// (io_lanes), the queue of discrete transfers that rides them
-// (deferred_pump), and the intrusive FIFO both and the engines queue
-// operations on (deferred_ops).
+// The lanes that perform blocking transfers off the polling thread and
+// the queue of discrete transfers they serve (deferred_pump), and the
+// intrusive FIFO the pump and the engines queue operations on
+// (deferred_ops).
 // Internal to src/io/, never installed.
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -19,7 +18,7 @@
 #include <utility>
 #include <vector>
 
-#include <blake3pp/detail/driver.hpp>
+#include <blake3pp/detail/drivers/driver.hpp>
 
 namespace blake3pp::detail::io_impl {
 
@@ -112,9 +111,9 @@ class deferred_ops {
 // The pipeline admits windows, returns finished windows to the pool and
 // feeds the reducer between two polls, so a whole window's pread inside
 // poll() stalls all of it for as long as the device takes. With the
-// pread inside poll(), 855 ms of a 1040 ms run was finished hash work
-// waiting for the polling thread, against 8 ms through io_uring on the
-// same file.
+// pread inside poll(), most of a run's wall clock was finished hash work
+// waiting for the polling thread; through io_uring on the same file that
+// wait all but disappeared.
 //
 // A lane performs the transfer and nothing else. The callback still runs
 // only inside poll(), on the thread that called it.
@@ -139,124 +138,9 @@ inline constexpr unsigned max_io_lanes = 4;
   return std::clamp(max_inflight, 1u, max_io_lanes);
 }
 
-// Owns a few lanes and the rules for owning them, and nothing about what
-// they carry: the deferred pump (below) runs a queue of discrete transfers
-// over them.
-//
-// Every member is for the polling thread except stopping() and
-// wake_poller(), which are what a lane's own body calls.
-class io_lanes {
- public:
-  // The context's wake(), its one member another thread may call. A lane
-  // releases a blocked poll() through it, through whatever that context
-  // blocks on: an eventfd, a kqueue user event, a completion port, an
-  // event handle.
-  using wake_fn = void (*)(void*) noexcept;
-  // One lane's whole life. It returns once stopping() reads true.
-  using body_fn = void (*)(void*) noexcept;
-  // How stop() gets a lane out of whatever it waits on: a condition
-  // variable notify. Called after the stop flag is set and before the
-  // join, if start() has been given one.
-  using unblock_fn = void (*)(void*) noexcept;
-
-  // Spells a context's wake() as one of those:
-  //   lanes_(io_lanes::waker<my_context>(), this, io_lanes_for(depth))
-  template <class Ctx>
-  [[nodiscard]] static constexpr wake_fn waker() noexcept {
-    return +[](void* p) noexcept { static_cast<Ctx*>(p)->wake(); };
-  }
-
-  // `owner` must outlive this. Every consumer declares this as a member
-  // of the owner, so the destructor's join runs before the owner goes.
-  io_lanes(wake_fn wake, void* owner, unsigned lanes) noexcept
-      : wake_(wake), owner_(owner), want_(std::max(1u, lanes)) {}
-
-  io_lanes(const io_lanes&) = delete;
-  io_lanes& operator=(const io_lanes&) = delete;
-
-  // Joins. A lane writes into a buffer the caller owns, so nothing
-  // holding one of those buffers may be released before this returns.
-  // Each consumer declares this after everything a lane touches.
-  ~io_lanes() { stop(); }
-
-  // Starts the lanes, once, on first use: a context whose engine took
-  // everything never creates a thread, and setup that throws before the
-  // first transfer leaves none behind.
-  //
-  // False means not one lane could be started, and the caller performs
-  // the work on the polling thread instead, so a machine that will not
-  // give a thread still completes a transfer it already accepted.
-  bool start(body_fn body, unblock_fn unblock, void* cookie) noexcept {
-    if (started_) {
-      return !lanes_.empty();
-    }
-    started_ = true;
-    unblock_ = unblock;
-    cookie_ = cookie;
-    try {
-      lanes_.reserve(want_);
-    } catch (...) {  // not one lane, which the result reports
-      return false;
-    }
-    for (unsigned i = 0; i < want_; ++i) {
-      try {
-        lanes_.emplace_back([body, cookie] { body(cookie); });
-      } catch (...) {  // NOLINT(bugprone-empty-catch): reported by the result
-        break;
-      }
-    }
-    return !lanes_.empty();
-  }
-
-  // Whether start() has run and started at least one lane.
-  [[nodiscard]] bool running() const noexcept {
-    return started_ && !lanes_.empty();
-  }
-
-  // Lanes that exist, or the number start() will ask for. Never zero, so
-  // a caller dividing by it does not have to check: a context with no
-  // lanes serves one transfer at a time on the polling thread.
-  [[nodiscard]] unsigned count() const noexcept {
-    return started_ ? std::max(1u, static_cast<unsigned>(lanes_.size()))
-                    : want_;
-  }
-
-  // A lane's body returns when this reads true.
-  [[nodiscard]] bool stopping() const noexcept {
-    return stopping_.load(std::memory_order_acquire);
-  }
-
-  // From a lane, when it has something for the polling thread.
-  void wake_poller() noexcept { wake_(owner_); }
-
-  // Flag, unblock, join. Idempotent, and what the destructor does.
-  void stop() noexcept {
-    stopping_.store(true, std::memory_order_release);
-    if (unblock_ != nullptr) {
-      unblock_(cookie_);
-    }
-    for (std::thread& t : lanes_) {
-      if (t.joinable()) {
-        t.join();
-      }
-    }
-    lanes_.clear();
-  }
-
- private:
-  wake_fn wake_;
-  void* owner_;
-  unblock_fn unblock_ = nullptr;
-  void* cookie_ = nullptr;
-  unsigned want_;
-  std::atomic<bool> stopping_{false};
-  bool started_ = false;
-  std::vector<std::thread> lanes_;
-};
-
-// Performs, on io_lanes, the transfers a context could not hand to its
-// asynchronous engine: a piece NO_BUFFERING cannot take, a submission the
-// kernel refused, or no engine at all.
+// Performs, on lanes of its own, the transfers a context could not hand
+// to its asynchronous engine: a piece NO_BUFFERING cannot take, a
+// submission the kernel refused, or no engine at all.
 //
 // A queue of discrete transfers of known length, completing in any order,
 // which is what a pipeline submits. A source whose read decides its own
@@ -264,8 +148,45 @@ class io_lanes {
 //
 // The operation type needs `next_deferred`, `cancelled` and what
 // performed_transfer carries. One link serves both the queue and the done
-// list, because an operation is on exactly one of them.
-template <class Op>
+// list, because an operation is on exactly one of them. Owner is the
+// context: a lane releases a blocked poll() through its wake(), the one
+// member of it another thread may call, through whatever that context
+// blocks on (an eventfd, a kqueue user event, a completion port, an event
+// handle).
+//
+// The lanes start once, on first use: a context whose engine took
+// everything never creates a thread, and setup that throws before the
+// first transfer leaves none behind. Every member is for the polling
+// thread; a lane runs run() and nothing else.
+//
+// A transfer is in one of three places, and these are the moves between
+// them, each under m_ unless said otherwise:
+//
+//   queued      push() puts it on queue_. A lane's run() or the polling
+//               thread's run_one_here() takes it; remove_queued_if() and
+//               clear() drop it, unperformed, and it gets no callback.
+//   performing  held by the lane that took it, or by run_one_here(), with
+//               no lock: the lane touches only the operation and the file
+//               it names, and writes the result into the operation. A
+//               cancel() seen at the take makes the result
+//               operation_canceled without reaching the device; one seen
+//               later arrives too late and the transfer completes.
+//               quiesce() waits for busy_ to reach zero, which is this
+//               place emptying.
+//   done        a lane links it onto done_ under m_ and, with the lock
+//               released, calls owner_.wake(); a transfer run_one_here()
+//               served is returned to its caller instead. take_done()
+//               detaches the list under m_; report_finished() then hands
+//               each transfer to the caller's callback inside poll(), with
+//               no lock held. remove_done_if() and clear() drop it, result
+//               and all.
+//
+// The lanes belong to the pump: start() creates them under m_ on the
+// first push() and the destructor stops and joins them. A lane may be
+// writing into a transfer's buffer until that join, so the caller keeps
+// every operation and buffer alive until the pump, or the file's drain,
+// has returned.
+template <class Op, class Owner>
 class deferred_pump {
  public:
   // Performs one transfer and says how it went. Runs on a lane, so it may
@@ -273,24 +194,30 @@ class deferred_pump {
   // noexcept: a lane has no caller to catch an exception.
   using perform_fn = std::error_code (*)(Op&) noexcept;
 
-  deferred_pump(io_lanes::wake_fn wake, void* owner, perform_fn perform,
-                unsigned lanes) noexcept
-      : perform_(perform), lanes_(wake, owner, lanes) {}
+  // `owner` must outlive this; every consumer declares the pump as a
+  // member of its owner.
+  deferred_pump(Owner& owner, perform_fn perform, unsigned lanes) noexcept
+      : owner_(owner), perform_(perform), want_(std::max(1u, lanes)) {}
 
   deferred_pump(const deferred_pump&) = delete;
   deferred_pump& operator=(const deferred_pump&) = delete;
 
+  // Stops and joins the lanes before any member goes. A lane writes into
+  // a buffer the caller owns, so nothing holding one of those buffers may
+  // be released before this returns.
+  ~deferred_pump() { stop(); }
+
   // Hands one transfer over. From the polling thread only.
   void push(Op& op) noexcept {
     std::unique_lock<std::mutex> lock(m_);
-    if (!lanes_.running()) {
-      lanes_.start(&lane_body, &lane_unblock, this);
+    if (!started_) {
+      start();
     }
     accrue();
     op.lane_queued(since_);  // the clock accrue() just read
     queue_.push(op);
     ++queued_;
-    if (!lanes_.running()) {
+    if (!running()) {
       return;  // the polling thread will serve it: see run_one_here()
     }
     lock.unlock();
@@ -315,7 +242,7 @@ class deferred_pump {
     bool cancelled = false;
     {
       const std::lock_guard<std::mutex> lock(m_);
-      if (lanes_.running() || queue_.empty()) {
+      if (running() || queue_.empty()) {
         return nullptr;
       }
       op = queue_.take();
@@ -367,7 +294,7 @@ class deferred_pump {
   // instead would wait for what it alone can do.
   [[nodiscard]] bool needs_poller() const noexcept {
     const std::lock_guard<std::mutex> lock(m_);
-    return !lanes_.running() && !queue_.empty();
+    return !running() && !queue_.empty();
   }
 
   // Forgets the queued transfers `drop` accepts -- for a file closing with
@@ -431,8 +358,13 @@ class deferred_pump {
   }
 
   // The transfers this has at the device at once, which is the device's
-  // queue depth on this rung.
-  [[nodiscard]] unsigned depth() const noexcept { return lanes_.count(); }
+  // queue depth on this rung: the lanes that exist, or the number the
+  // first push will ask for. Never zero; a context with no lanes serves
+  // one transfer at a time on the polling thread.
+  [[nodiscard]] unsigned depth() const noexcept {
+    return started_ ? std::max(1u, static_cast<unsigned>(lanes_.size()))
+                    : want_;
+  }
 
   // Summed time transfers spent queued here waiting for a lane, with none
   // of the device in it: the measure of too few lanes, as opposed to a
@@ -446,16 +378,44 @@ class deferred_pump {
   }
 
  private:
-  static void lane_body(void* p) noexcept {
-    static_cast<deferred_pump*>(p)->run();
+  // Whether start() has run and started at least one lane.
+  [[nodiscard]] bool running() const noexcept {
+    return started_ && !lanes_.empty();
   }
 
-  // Takes the lock before notifying, so a lane cannot be between its
-  // predicate and its wait when the stop flag is set.
-  static void lane_unblock(void* p) noexcept {
-    auto* const self = static_cast<deferred_pump*>(p);
-    { const std::lock_guard<std::mutex> lock(self->m_); }
-    self->work_.notify_all();
+  // Starts the lanes, once. Not one lane started means the polling thread
+  // performs the work instead (run_one_here()), so a machine that will
+  // not give a thread still completes a transfer it already accepted.
+  void start() noexcept {
+    started_ = true;
+    try {
+      lanes_.reserve(want_);
+    } catch (...) {  // NOLINT(bugprone-empty-catch): no lane, see running()
+      return;
+    }
+    for (unsigned i = 0; i < want_; ++i) {
+      try {
+        lanes_.emplace_back([this] { run(); });
+      } catch (...) {  // NOLINT(bugprone-empty-catch): fewer lanes
+        break;
+      }
+    }
+  }
+
+  // Flag, wake, join. The flag is set under the lock, so a lane cannot be
+  // between its predicate and its wait when it changes.
+  void stop() noexcept {
+    {
+      const std::lock_guard<std::mutex> lock(m_);
+      stopping_ = true;
+    }
+    work_.notify_all();
+    for (std::thread& t : lanes_) {
+      if (t.joinable()) {
+        t.join();
+      }
+    }
+    lanes_.clear();
   }
 
   // The transfer, charged to the device around itself: the wait for a
@@ -478,10 +438,8 @@ class deferred_pump {
       bool cancelled = false;
       {
         std::unique_lock<std::mutex> lock(m_);
-        work_.wait(lock, [this] {
-          return lanes_.stopping() || !queue_.empty();
-        });
-        if (lanes_.stopping()) {
+        work_.wait(lock, [this] { return stopping_ || !queue_.empty(); });
+        if (stopping_) {
           // Queued transfers are the caller's to forget: a stop only
           // happens after a drain, which has cleared them, and performing
           // one now would write into memory that may already be gone.
@@ -503,7 +461,7 @@ class deferred_pump {
           idle_.notify_all();
         }
       }
-      lanes_.wake_poller();
+      owner_.wake();
     }
   }
 
@@ -530,19 +488,21 @@ class deferred_pump {
     since_ = steady_now();
   }
 
+  Owner& owner_;
+  perform_fn perform_;
+  unsigned want_;
+  bool started_ = false;       // polling thread only
+  std::vector<std::thread> lanes_;  // polling thread only
   mutable std::mutex m_;
   std::condition_variable work_;  // a transfer was queued, or stop() ran
   std::condition_variable idle_;  // the last busy lane finished
+  bool stopping_ = false;         // under m_
   deferred_ops<Op> queue_;
   Op* done_ = nullptr;
-  perform_fn perform_;
   std::size_t queued_ = 0;
   std::size_t busy_ = 0;
   std::chrono::nanoseconds lane_wait_{};
   std::chrono::steady_clock::time_point since_{};
-  // Declared last of the state they touch, and joined by its own
-  // destructor before any of it goes.
-  io_lanes lanes_;
 };
 
 }  // namespace blake3pp::detail::io_impl

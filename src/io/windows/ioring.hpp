@@ -316,10 +316,10 @@ class ioring_engine {
     if (!opts.async) {
       return;
     }
-    // What one batch between two flushes can hold: a transfer and its
-    // continuation for every slot, plus four entries for a cancel and
-    // spares. The completion queue is twice that, so a completion can
-    // never be dropped for want of room.
+    // What one batch between two flushes can hold: two entries per slot,
+    // a transfer and its continuation or a transfer and its cancel, plus
+    // four spares. The completion queue is twice that, so a completion
+    // can never be dropped for want of room.
     const std::uint32_t sq = 2u * max_inflight + 4u;
     if (!ring_.init(sq, 2u * sq)) {
       return;
@@ -588,10 +588,9 @@ class ioring_engine {
                           IoRingBufferRefFromPointer(op.read_remaining().data()),
                           len, at, op_ud(&op), IOSQE_FLAGS_NONE);
     }
-    // The submission queue holds a transfer and its continuation for
-    // every slot plus four, and nothing queues past that between two
-    // flushes, so a full queue is a sizing mistake, not a condition to
-    // recover from.
+    // The submission queue holds two entries per slot plus four, and
+    // nothing queues past that between two flushes, so a full queue is a
+    // sizing mistake, not a condition to recover from.
     assert(hr != IORING_E_SUBMISSION_QUEUE_FULL &&
            "the I/O ring's submission queue is too small for the queue "
            "depth it was built for");

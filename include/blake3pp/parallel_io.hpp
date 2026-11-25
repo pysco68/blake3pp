@@ -34,10 +34,10 @@
 #include <utility>
 
 #include <blake3pp/core.hpp>
-#include <blake3pp/detail/file_pipeline.hpp>
-#include <blake3pp/detail/file_reader.hpp>
-#include <blake3pp/detail/pipe_driver.hpp>
-#include <blake3pp/detail/write_pipeline.hpp>
+#include <blake3pp/detail/drivers/pipe_driver.hpp>
+#include <blake3pp/detail/io/file_reader.hpp>
+#include <blake3pp/detail/pipeline/file_pipeline.hpp>
+#include <blake3pp/detail/pipeline/write_pipeline.hpp>
 #include <blake3pp/io.hpp>
 #include <blake3pp/parallel.hpp>
 #include <blake3pp/trace.hpp>
@@ -105,6 +105,7 @@ template <class Scheduler, class Fill>
 write_report write_file(const std::filesystem::path& path, std::uint64_t size,
                         Fill&& fill, Scheduler&& sched,
                         const file_write_options& opts = {}) {
+  detail::require_file_bytes(size);
   // The machine's width, which is what the automatic depth is one
   // window per, and what the scope is told the generator's parallelism
   // is. A caller whose pool is narrower than the machine states its
@@ -112,10 +113,7 @@ write_report write_file(const std::filesystem::path& path, std::uint64_t size,
   const unsigned threads = std::thread::hardware_concurrency();
   const unsigned depth = detail::resolve_write_queue_depth(
       opts.queue_depth, opts.window_bytes, threads);
-  detail::io_driver drv({.async = opts.async,
-                         .offload_submit = opts.offload_submit,
-                         .ioring = opts.ioring},
-                        depth);
+  detail::io_driver drv(detail::engine_of(opts), depth);
   detail::io_driver::file file(
       drv, path,
       detail::io_driver::open_options{.write = true,
@@ -191,10 +189,7 @@ void update_file(hasher& h, const std::filesystem::path& path,
   // while the engine's queue is sized for the reads that can actually be
   // outstanding, which is the depth.
   const detail::pipeline_plan plan = detail::plan_file(path, opts, h.count());
-  detail::io_driver drv({.async = opts.async,
-                         .offload_submit = opts.offload_submit,
-                         .ioring = opts.ioring},
-                        plan.reads_in_flight);
+  detail::io_driver drv(detail::engine_of(opts), plan.reads_in_flight);
   detail::io_driver::file file(drv, path, plan.direct_io);
   detail::run_window_pipeline<Budget>(
       h, drv, file, std::forward<Scheduler>(sched), plan,
@@ -312,8 +307,8 @@ template <stack_budget Budget>
 // away before the pool sees any of it, where a half-window hand-over
 // starts the pool after four. Measured at 2 GiB from a page-cache file,
 // six counterbalanced rounds per cell, without the hand-over: `dd bs=1M`
-// into the stdin path is 12% slower on Linux (0 of 6 pairs won), and on
-// an M2 `cat`, `dd bs=1M` and `dd bs=64k` are 7.9-18.7% slower.
+// into the stdin path is slower on Linux in every pair (0 of 6 won), and
+// on an M2 `cat`, `dd bs=1M` and `dd bs=64k` are 7.9-18.7% slower.
 //
 // Windows does not. Its pipe cannot be widened and holds about one
 // producer write, so the producer paces every window either way, and the

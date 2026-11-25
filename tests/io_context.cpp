@@ -34,7 +34,7 @@
 #include <vector>
 
 #include <blake3pp/core.hpp>
-#include <blake3pp/detail/file_reader.hpp>
+#include <blake3pp/detail/io/file_reader.hpp>
 #include <doctest/doctest.h>
 
 #include "temp_names.hpp"
@@ -84,24 +84,7 @@ std::vector<std::byte> pattern(std::size_t len, std::uint32_t seed) {
   return v;
 }
 
-struct temp_file {
-  fs::path path;
-  explicit temp_file(const std::vector<std::byte>& content) {
-    path = fs::temp_directory_path() /
-           ("blake3pp_ctx_test_" + b3test::process_salt() + "_" +
-            std::to_string(counter++));
-    std::string chars(content.size(), '\0');
-    std::ranges::transform(content, chars.begin(),
-                           [](std::byte b) { return static_cast<char>(b); });
-    std::ofstream out(path, std::ios::binary);
-    out.write(chars.data(), static_cast<std::streamsize>(chars.size()));
-  }
-  ~temp_file() {
-    std::error_code ec;
-    fs::remove(path, ec);
-  }
-  static inline int counter = 0;
-};
+using b3test::temp_file;
 
 // One counted completion. `owner` points here, which is the only thing
 // the contract says that field is for. The thread id is recorded because
@@ -2129,9 +2112,9 @@ TEST_CASE("the degradation ladder keeps its backend strings") {
         f.path, {.window_bytes = 64 * 1024,
                  .queue_depth = 2,
                  .direct_io = r.direct,
-                 .async = r.async,
-                 .offload_submit = r.offload,
-                 .ioring = r.ioring});
+                 .engine = {.async = r.async,
+                            .offload_submit = r.offload,
+                            .ioring = r.ioring}});
     CHECK(reader.backend() == r.name);
     // And the data is the same however it degraded.
     std::vector<std::byte> out;
@@ -2441,7 +2424,7 @@ TEST_CASE("the device's own time has no wait for a lane in it") {
 TEST_CASE("a failed transfer's error survives the lane's encoding") {
   // The result a lane reports is carried as a value and a category flag
   // rather than as a whole std::error_code, which is what keeps the
-  // Windows union inside io_op's storage (detail/driver.hpp). So the
+  // Windows union inside io_op's storage (detail/drivers/driver.hpp). So the
   // round trip is worth a case of its own, and over BOTH categories the
   // encoding distinguishes: errno, which is every POSIX source and every
   // cancel, and the system category, which is what the Windows backends
@@ -2489,36 +2472,49 @@ TEST_CASE("a failed transfer's error survives the lane's encoding") {
   }
 }
 
-TEST_CASE("io_lanes starts on first use and not before") {
+// The pump's lanes are its own threads: a pushed transfer is performed on
+// one of them, not on the polling thread, and the lane wakes the owner.
+TEST_CASE("the deferred pump performs a transfer on a lane and wakes its owner") {
+  struct op {
+    op* next_deferred = nullptr;
+    bool cancelled = false;
+    std::error_code result;
+    std::thread::id ran_on;
+    void lane_queued(std::chrono::steady_clock::time_point) noexcept {}
+    void lane_taken(std::chrono::steady_clock::time_point) noexcept {}
+    void device_begin() noexcept {}
+    void device_end() noexcept {}
+    void set_result(std::error_code e) noexcept { result = e; }
+  };
   struct owner {
     std::atomic<int> wakes{0};
-    std::atomic<int> bodies{0};
     void wake() noexcept { wakes.fetch_add(1); }
   } o;
-  io_impl::io_lanes lanes(io_impl::io_lanes::waker<owner>(), &o, 3);
-  // Nothing has asked it to do anything, so there is no thread yet --
-  // which is what keeps a context whose engine took everything from
-  // paying for one.
-  CHECK_FALSE(lanes.running());
-  CHECK(lanes.count() == 3);
+  op a;
+  {
+    io_impl::deferred_pump<op, owner> pump(
+        o,
+        +[](op& x) noexcept {
+          x.ran_on = std::this_thread::get_id();
+          return std::error_code{};
+        },
+        3);
+    // Before the first push, the lanes the pump will ask for.
+    CHECK(pump.depth() == 3);
 
-  const bool started = lanes.start(
-      +[](void* p) noexcept {
-        auto* const self = static_cast<owner*>(p);
-        self->bodies.fetch_add(1);
-        self->wake();
-      },
-      nullptr, &o);
-  CHECK(started);
-  CHECK(lanes.running());
-  CHECK(lanes.count() == 3);
-  // Idempotent: a second ask does not start a second set.
-  CHECK(lanes.start(+[](void*) noexcept {}, nullptr, &o));
-  lanes.stop();
-  CHECK(o.bodies.load() == 3);
-  CHECK(o.wakes.load() == 3);
-  // Idempotent the other way too, which is what the destructor relies on.
-  lanes.stop();
+    pump.push(a);
+    op* done = nullptr;
+    while ((done = pump.take_done()) == nullptr) {
+      std::this_thread::yield();
+    }
+    CHECK(done == &a);
+    CHECK_FALSE(a.result);
+    CHECK(a.ran_on != std::this_thread::get_id());
+    CHECK(pump.depth() == 3);
+  }
+  // The lane wakes the owner after it has published the transfer, so the
+  // wake is counted once the pump's destructor has joined the lane.
+  CHECK(o.wakes.load() >= 1);
 }
 
 TEST_CASE("a file closed with a transfer in a lane waits the lane out") {

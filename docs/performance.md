@@ -168,8 +168,8 @@ ceiling to the chunk-shape ceiling predicts it:
 | Apple M2, NEON | 2.01 | 2.00 | 99% | flat (-0.5%) |
 | wasm simd128, node | 1.60 | 1.28 | 80% | flat (+2-3%) |
 
-(The Sapphire Rapids ceilings are its board bench of 2026-10-02 at
-`582226e`; its A/B of the same day read 4.06, 4.06, 4.03 with the sweep
+(The Sapphire Rapids ceilings are its board bench of 2026-10-02, with
+the grouped subtree sweep; its A/B of the same day read 4.06, 4.06, 4.03 with the sweep
 against 4.10, 4.10, 4.10 with the recursion, and upstream's assembly rows
 were identical in every round, which is the control that says the harness is
 sound. The Zen 5 ceilings are the kernel-ceiling capture below.) Anything
@@ -180,7 +180,7 @@ reported as an effect.
 
 The `hash_many` ceiling rows measure a kernel with no tree around it, in the
 chunk shape (16 blocks per input) and in the parent shape (one block per
-input). On Zen 5, 2026-10-02 at `b6a6e9d`:
+input). On Zen 5, 2026-10-02:
 
 | kernel | chunk shape | parent shape |
 |---|---|---|
@@ -216,7 +216,7 @@ gap, both on Zen 5 and both ABBA:
 
 Inside a wide call, the message transpose is what dominates. Each row below
 removes one piece and produces wrong answers, so the figures are ceilings
-rather than alternatives (Zen 5, AVX-512, 32 inputs per call, `3f99af4`):
+rather than alternatives (Zen 5, AVX-512, 32 inputs per call, 2026-10-02):
 
 | | parent shape, 1 block | chunk shape, 16 blocks |
 |---|---|---|
@@ -237,9 +237,9 @@ upstream's assembly measured in that same run as the control:
 
 | build and machine | AVX-512 kernel | upstream asm, same run |
 |---|---|---|
-| clang-cl, Windows 11, Ryzen AI MAX+ 395 (`532cc60`, 2026-10-02) | 7.48 GiB/s | 9.21 |
-| cl.exe, Windows Server 2025, Azure D4s_v6 Emerald Rapids (`ac53d08`, 2026-10-01) | 3.07 | 5.70 |
-| clang, Linux, GCP c4-standard-16 Emerald Rapids (`0b11213`, 2026-10-02, 256 MiB) | 5.08 | 6.18 |
+| clang-cl, Windows 11, Ryzen AI MAX+ 395 (2026-10-02) | 7.48 GiB/s | 9.21 |
+| cl.exe, Windows Server 2025, Azure D4s_v6 Emerald Rapids (2026-10-01) | 3.07 | 5.70 |
+| clang, Linux, GCP c4-standard-16 Emerald Rapids (2026-10-02, 256 MiB) | 5.08 | 6.18 |
 
 The three rows are three machines at three input sizes, so only each row's
 ratio to its own control carries across them — which is the whole point of
@@ -261,7 +261,7 @@ end-to-end hasher equal. Within 4% either way, and the sign changes with the
 kernel.
 
 The SIMD provider choice was verified rather than assumed, inside one binary
-and one run (Zen 5, 256 MiB, ABBA over four passes, `582226e`). Forcing the
+and one run (Zen 5, 256 MiB, ABBA over four passes, 2026-10-02). Forcing the
 x86 kernels onto the vector-extension provider in a clang build, against the
 xsimd they normally get: SSE4.2 2.25-2.28 against 2.29-2.31, AVX2 3.85-3.86
 against 3.88-3.90, AVX-512 8.69-8.77 against 8.40-8.43, end to end 8.59-8.75
@@ -273,6 +273,51 @@ bytes. [Polyfills](polyfills.md) covers which provider a build picks.
 Comparing providers across two probes rather than inside one run produced a
 phantom 20% gap once, from two different input counts and two different link
 setups. Compare inside one binary and one run, or not at all.
+
+### Two spellings the compiler decides
+
+Two kernel escapes exist only because of how a compiler lowers a spelling,
+and each answers to a switch in `cmake/ArchKernels.cmake` so it can be
+re-measured. Their conditions are beside the code (`src/kernel/rotate.hpp`,
+`src/kernel/transpose.hpp`); the evidence is here.
+
+**rot16 on x86 clang** (`BLAKE3PP_KERNEL_ROT16_PER_COMPILER`). For
+`rot(d ^ a, N)`, the shape g uses, at 128- and 256-bit width:
+
+| spelling | clang 22 | GCC 14 / 16 |
+|---|---|---|
+| generic shift-or | 1x pshufb | pslld + psrld + por |
+| byte shuffle, N = 16 | pshuflw + pshufhw | 1x pshufb |
+| byte shuffle, N = 8 | 1x pshufb | 1x pshufb |
+
+LLVM canonicalizes the shift-or rotate idiom to pshufb but lowers the
+byte-shuffle spelling of N = 16 to the 16-bit-lane pair; both are legal, and
+its cost model dislikes materializing the mask, even though upstream's
+assembly hoists exactly that mask out of the loop. Spelling rot16 as shift-or
+under clang is worth +4.0% on AVX2 and +4.2% on SSE4.2 (clang 22, Zen 3+,
+256 MiB, best of 3, interleaved; the reference-kernel rows moved 0.8% over
+the same runs). The loop does not shrink, 1489 to 1486 instructions, because
+the freed pair comes back as spills once the mask occupies a register for
+the whole loop; what shortens is g's serial chain, two dependent shuffles
+down to one. clang 18.1, 20.1 and 22 lower both spellings identically.
+
+**The eight-lane transpose under GCC** (`BLAKE3PP_KERNEL_VEXT_W8_GATHER`).
+With a raw vector-extension register at eight lanes and AVX-512 flags, GCC
+emits 50 vpermt2d for the shuffle network's cross-lane stage, one
+index-register permute per stage, and the staging gather is faster: on
+Zen 5, chunk shape at eight lanes, 2.54 GiB/s through the network against
+3.82 through the gather. The gather's object has more stack traffic (1305
+operands against 1175), so the cost is the permute chain, not spilling.
+Each of the escape's three conditions is measured: with only AVX2 the same
+source becomes 36 immediate-encoded vperm2i128 and the network wins (3.64
+against the gather's 2.95 on Zen 3+); over a `std::simd` register the
+network wins under GCC too, by 30% (AVX2 kernel, 3.46 against 2.6); and
+clang lowers the same network to 4.57 where GCC manages 2.54. Forcing the
+byte rotates to shift-or in that configuration makes it worse still (2.31),
+as the table above predicts. The one predicate covers both transposes, the
+message load and the chaining-value epilogue: sending the epilogue to the
+gather with the loads costs 8% of the one-block shape and saves 1.8% of the
+sixteen-block one. No variant in the default matrix is in this position.
 
 ### What the fat binary costs at the call boundary
 
@@ -339,8 +384,8 @@ full width, repeating the last input. Upstream's x86 kernels instead cascade
 same ISA (`c/blake3_avx512.c:1313`), so eight inputs are a true 8-lane
 AVX-512 batch rather than a padded 16-lane one.
 
-Measured per kernel on Zen 5 (512 MiB in 8 KiB messages, `a584f6a`,
-2026-10-02), as a fraction of each row's own long-input rate. This run
+Measured per kernel on Zen 5 (512 MiB in 8 KiB messages, 2026-10-02), as a
+fraction of each row's own long-input rate. This run
 predates the grouped subtree sweep, so its long-input column is lower than
 today's — the ratios are what the run was for:
 
@@ -420,8 +465,9 @@ batches could, which is why the leaf path already spans two batches.
 
 Two things that did land and are worth the API note. `update_last()` tells
 the hasher the message ends with these bytes, which lets the final chunk
-join a wide batch instead of being compressed a block at a time: 8 KiB
-messages went 2.04 to 2.83 GiB/s on AVX2 (+39%), 24 KiB +10%, 56 KiB +2%,
+join a wide batch instead of being compressed a block at a time (Z13,
+Zen 3+, AVX2, ABBA, best of 5, 2026-10-02): 8 KiB messages went 2.04 to
+2.83 GiB/s (+39%), 24 KiB +10%, 56 KiB +2%,
 120 KiB and above unmoved. And moving the decomposition policy out of
 `update()` into `core::compress_chunks` took 8 KiB messages from 1.18 to
 2.05 GiB/s on AVX2 and 1.18 to 1.40 on SSE4.2, with the long rows unmoved.
@@ -469,7 +515,7 @@ written for the job.
 | Neoverse V2 (c4a-standard-16) | 1 / 2 / 4 / 8 / 16 | +0.0% / -0.3% / +0.3% / +1.4% / +2.1% |
 | Sapphire Rapids (c3-standard-22) | 1 / 2 / 4 / 8 / 16 / 22 | -5.0% / -9.2% / -7.4% / -7.3% / -4.6% / -1.3% |
 
-(2026-10-03, `4b7b949`.) A sender/receiver engine costs nothing against a
+(2026-10-03.) A sender/receiver engine costs nothing against a
 work-stealing pool at this granularity, and on Sapphire Rapids it is ahead.
 
 The fixed-share control says why work stealing is there at all. `reference
@@ -490,7 +536,7 @@ On the M2, `stdexec` over GCD and `stdexec`'s own pool measure the same:
 at 10.57.
 
 Two other machines at 16 threads, with the same three columns (2026-10-01,
-`ac53d08`):
+with the grouped window fold):
 
 | machine | one thread, blake3pp / upstream | this engine | upstream's kernel, this engine | crate rayon |
 |---|---|---|---|---|
@@ -503,11 +549,11 @@ pipeline — the kernel gap diluted by the fan-out — and level with rayon.
 ### Where the gap on every core comes from
 
 On Zen 5 under WSL2 at 32 threads the engine reads 76.6 GiB/s, upstream's
-kernel in the same engine 81.7, and rayon 71.6 (`eb16605`, 2026-10-02). So
+kernel in the same engine 81.7, and rayon 71.6 (2026-10-02). So
 the scheduling is 7% ahead of rayon and the kernel 6% behind the assembly:
 the multi-core gap is the kernel carried through rather than a scaling
 problem. The clang-cl build of the same chip under Windows says it the same
-way from the other side (`532cc60`, 2026-10-02): 76.8 GiB/s on 32 threads
+way from the other side (2026-10-02): 76.8 GiB/s on 32 threads
 against 86.9 for upstream's kernel in this engine and 86.92 for rayon, 88% of
 both, with the pipeline scaling 10.1x on 32 threads where rayon scales
 10.3x.
@@ -521,7 +567,7 @@ still — rayon ahead of the engine by 6.3-6.4% on Windows and behind it by
 the operating system it was taken on.
 
 Measuring one shape at a time explained the last 6% of it (Zen 5, one core,
-`1213629`, 2026-10-02):
+2026-10-02, with the part reduction sweeping in bursts):
 
 | shape | blake3pp | upstream asm |
 |---|---|---|
@@ -565,7 +611,7 @@ of 8 MiB runs at 6.4 GiB/s there.
 
 The feed size is therefore the lever, because it decides how much copying
 there is — a feed of one window copies all of it, a feed of eight copies an
-eighth (Z13, `de0d3b6`, 2026-10-01):
+eighth (Z13, 2026-10-01):
 
 | window | feed 256 KiB | feed 1 MiB | feed 8 MiB |
 |---|---|---|---|
@@ -586,7 +632,7 @@ why it reads 69.2 GiB/s on a Zen 5 with a large last-level cache and 13.5 to
 Two cloud machines of the same vintage differ by 3x on these rows and not at
 all on the pool rows — 5.16-5.25 GiB/s on c4-standard-16 (Emerald Rapids,
 pool 43.6) against 17.0-17.4 on c4d-standard-16 (Zen 5, pool 44.4),
-2026-10-01 at `ac53d08`. What differs is one core's copy bandwidth and how
+2026-10-01, with the grouped window fold. What differs is one core's copy bandwidth and how
 fast a parked pool wakes, which is what a VM's idle handling and a core's
 store bandwidth set.
 
@@ -617,16 +663,16 @@ reproduced across its rounds to within 1%.
 The small devices make the same point more bluntly. On a 215 MiB/s GCP boot
 disk the parallel row reads 225 MiB/s, and the crate's `mmap` and
 `mmap+rayon` paths read 0.21 GiB/s, which is the same number: every path is
-the disk (2026-10-01, `ac53d08`, 1024 MiB file). The Azure D4pds_v6 local
+the disk (2026-10-01, 1024 MiB file). The Azure D4pds_v6 local
 NVMe at 690 MiB/s is 100% of raw on every arm of a three-way A/B
-(`0542923`, 2026-10-01). The Azure Windows-on-Arm OS disk runs at its
+(2026-10-01). The Azure Windows-on-Arm OS disk runs at its
 402 MiB/s with IOCP direct where the crate's mmap gets 0.37 GiB/s, and the
-Windows x64 OS disk at 185 MiB/s against the crate's 0.18 (both `ac53d08`,
+Windows x64 OS disk at 185 MiB/s against the crate's 0.18 (both
 2026-10-01).
 
 The head-to-head on a fast NVMe is the clearer story. Ryzen AI MAX+ 395
 under WSL2, 4 GiB file on the Linux filesystem, cold cache before every
-repetition, 2026-10-02 at `582226e`. Direct I/O behaves normally on this
+repetition, 2026-10-02, with the grouped subtree sweep. Direct I/O behaves normally on this
 machine's virtual disk — the raw row reads 5.33 GiB/s and the pipeline sits
 at 101% of it — unlike the devcontainer's WSL2 disk in the caveats below,
 where a direct write collapses:
@@ -647,7 +693,7 @@ beats this library's own page-cache path by 6% and the crate's recommended
 than one thread of this pipeline, which is the page cache serving a reader
 that cannot ask for the next block early.
 
-The same file on an M2 MacBook Air (`582226e`, GCD + `F_NOCACHE`): raw 3.06
+The same file on an M2 MacBook Air (2026-10-02, GCD + `F_NOCACHE`): raw 3.06
 GiB/s, sequential 1.80 (59% of raw), parallel 3.10 (101%). One NEON core is
 the limit for the sequential row and the engine still reaches the device.
 With the page cache warm — `purge` was denied on that machine, so the rows
@@ -661,8 +707,8 @@ as it ships:
 
 | machine | b3sum (mmap + rayon) | blake3ppsum (direct I/O) | one thread each |
 |---|---|---|---|
-| Scaleway EM-L520E, 4x PCIe 5 stripe, kernel 7.0, 32 GiB, `12ec998`, 2026-09-15, b3sum 1.8.2 | 1.059 s, 30.22 GiB/s | 1.262 s, 25.35 GiB/s — and 0.803 s, 39.84 GiB/s at `--window 64 --qd 4` | 3.17 against 3.47 GiB/s |
-| M2 MacBook Air, 1024 MiB, `91b789a`, 2026-09-11, b3sum 1.8.7 | 1.076 s, 0.93 GiB/s | 0.373 s, 2.68 GiB/s | 0.48 against 1.67 GiB/s |
+| Scaleway EM-L520E, 4x PCIe 5 stripe, kernel 7.0, 32 GiB, 2026-09-15, b3sum 1.8.2 | 1.059 s, 30.22 GiB/s | 1.262 s, 25.35 GiB/s — and 0.803 s, 39.84 GiB/s at `--window 64 --qd 4` | 3.17 against 3.47 GiB/s |
+| M2 MacBook Air, 1024 MiB, 2026-09-11, b3sum 1.8.7 | 1.076 s, 0.93 GiB/s | 0.373 s, 2.68 GiB/s | 0.48 against 1.67 GiB/s |
 
 Digests agree in both. The two rows say different things: on the stripe the
 default window is what costs, and with the geometry the sweep found,
@@ -696,7 +742,7 @@ z3-highmem-22-highlssd, 8 GiB, 2026-09-11; Hetzner ccx63 local disk, 8 GiB,
 single GCP local SSD, reads 5.87 to 6.02 GiB/s across all sixteen cells of
 its own sweep. These five sweep captures carry no commit line of their own,
 only the machine and the day; the Scaleway one is dated by its sibling
-captures at `12ec998`.
+captures of 2026-09-15.
 
 The stripe's whole shape, same machine and day, with the raw row beside each
 cell:
@@ -715,10 +761,11 @@ asking io_uring for the hand-off restores it. The sweep run on the same
 machine reads 41.1 GiB/s best with the hand-off and 22.2 without.
 
 The 8 MiB x qd 4 defaults were tuned on low-latency NVMe and also measure
-25% slow on a GCP pd-class volume, where 32 MiB x qd 16 recovers it. The
-measured sweet spot on every device so far is a queue depth of four to
-eight; the ceiling is 256 windows in flight, each of `window_bytes`, and
-`BLAKE3PP_MAX_QUEUE_DEPTH` moves it.
+25% slow on a GCP pd-class volume, where 32 MiB x qd 16 recovers it. Most
+measured devices land at a queue depth of four to eight; the stripe and the
+pd-class volume want sixteen with a larger window. The ceiling is 256
+windows in flight, each of `window_bytes`, and `BLAKE3PP_MAX_QUEUE_DEPTH`
+moves it.
 
 The write side has a different shape, because one window's fill is
 sequential — the parallelism is the windows in flight, not a fan-out inside
@@ -756,7 +803,7 @@ construction and the figure is an upper bound on the engine with the device
 removed. It is not comparable to `blake3pp_bench`'s `hash()` rows, which hash
 a real span. Where it is used is for engine changes, because it is the only
 measurement a device cannot hide. Medians over four alternating rounds,
-8 GiB, 2026-10-01, the arm built at `ac53d08`:
+8 GiB, 2026-10-01, the arm built with the grouped window fold:
 
 | machine | 8 MiB x qd 4 | 64 MiB x qd 4 |
 |---|---|---|
@@ -769,7 +816,7 @@ qd 32 costing 2% on the Emerald Rapids and 4% on the Zen 5. Two more
 machines were measured a week earlier, before the grouped window fold, so
 their figures are not comparable to the three above: a z3-highmem-22 driving
 a 48-thread pool read 36.30 and 43.45, and a ccx63 driving a 16-thread pool
-38.30 and 40.85 (`82f0b36`, 2026-09-23).
+38.30 and 40.85 (2026-09-23).
 
 One measured engine change was read off this bench: giving a window's parts a
 grouped fold inside the bulk was worth +13.8% on the Emerald Rapids and
@@ -778,12 +825,12 @@ grouped fold inside the bulk was worth +13.8% on the Emerald Rapids and
 ### Direct against buffered
 
 With direct I/O the page cache is bypassed, so each repetition measures the
-device. Buffered reads measure the same as direct ones on Windows and on
-macOS on every machine tried — on an M4 Max over an 8 GiB file (2026-09-15)
-the parallel row reads 6.12 GiB/s buffered against 5.86 direct, 4% ahead of
-`F_NOCACHE`. On Linux the two diverged, and
-the trace said whose cost it was (2026-09-19, `f524842`, 8 GiB, cache dropped
-per repetition):
+device. Buffered reads measure close to direct ones on Windows and on
+macOS on every machine tried; no Windows figure was kept, and on an M4 Max
+over an 8 GiB file (2026-09-15) the parallel row reads 6.12 GiB/s buffered
+against 5.86 direct, buffered 4% ahead of `F_NOCACHE`. On Linux the two
+diverged, and the trace said whose cost it was (2026-09-19, 8 GiB, cache
+dropped per repetition):
 
 | machine | direct, raw | buffered, raw | io-wq cores, buffered |
 |---|---|---|---|
@@ -801,12 +848,12 @@ Above about 6 GiB/s the limit was this pipeline's own. It held one window
 at a time, so one buffered read was outstanding and one io-wq worker was
 copying. Two runs on one z3-highmem-22 with kernel `7.0.0-1011-gcp`
 (8 GiB, cache dropped per repetition, 8 MiB windows at queue depth 4)
-differ only in the commit:
+differ only in the build:
 
-| commit | buffered, raw | buffered, hashed | direct, hashed | `mmap + rayon` |
+| build | buffered, raw | buffered, hashed | direct, hashed | `mmap + rayon` |
 |---|---|---|---|---|
-| `91b789a`, 2026-09-11, one window in flight | 3.48 GiB/s | 3.17 | 8.96 | |
-| `1ef58b3`, 2026-10-04, several windows in flight | 8.21 | 8.24 | 9.06 | 8.72 |
+| 2026-09-11, one window in flight | 3.48 GiB/s | 3.17 | 8.96 | |
+| 2026-10-04, several windows in flight | 8.21 | 8.24 | 9.06 | 8.72 |
 
 With several windows in flight the buffered path hashes at 91% of direct
 and level with `mmap + rayon`. The remaining cost is the copy: 3.64 cores
@@ -828,7 +875,7 @@ Nothing about a storage path can be concluded from such a machine.
 `--trace` records five timestamps per I/O window and, with `--trace-agents`,
 one record per pool agent per window. [Performance tracing](tracing.md) is
 the facility; these are the numbers it produced on real devices (2026-09-19,
-`f524842`, 8 GiB file, cache dropped before every repetition, 8 MiB windows
+8 GiB file, cache dropped before every repetition, 8 MiB windows
 at queue depth 4).
 
 One thing to know before reading any of those shares: a per-window stage
@@ -888,7 +935,7 @@ After it, absorb is 1.2-1.8% of a window's wall across two runs on the
 
 `blake3ppsum` hashes a corpus over one context, so several files share one
 arena instead of allocating and first-touching one per file. ABBA, best of
-five, Z13 (2026-09-23, `aa69986`):
+five, Z13 (2026-09-23):
 
 | corpus | before | after | delta |
 |---|---|---|---|
@@ -903,7 +950,7 @@ per-call arena; the large-file row's gain is the overlap between files.
 
 Extended output is the one row where the fat-binary premise pays off against
 the reference implementation rather than merely keeping up. 2026-10-02,
-`3f99af4`, one thread:
+one thread:
 
 | bytes of extended output | blake3pp | reference C | the crate |
 |---|---|---|---|
@@ -926,7 +973,7 @@ The shape is friendlier than hashing, which is worth knowing when sizing an
 XOF workload: `avx2_xof` reads 4.54 GiB/s against the chunk shape's 3.94,
 because output blocks are independent where a chunk's blocks are a serial
 chain. On Sapphire Rapids the AVX-512 XOF rows read 4.74 for blake3pp against
-5.40 for the assembly (2026-10-03, `4b7b949`), and on Neoverse V2, where
+5.40 for the assembly (2026-10-03), and on Neoverse V2, where
 upstream has no wide XOF path at all, 2.01 against 744 MiB/s.
 
 ## Keyed hashing and `derive_key`
@@ -1055,22 +1102,21 @@ Each of these is a measured gap with an open item behind it.
   order**, where the C++ side has both. A cross-tool ratio taken from a
   throttling machine is biased by construction; the figures quoted here come
   from machines that do not throttle, or from alternating rounds.
-- **The charts mix commits across their groups**, because no two machines
+- **The charts mix builds across their groups**, because no two machines
   were available on the same day, which is why every group in
   `docs/data/charts.json` names its own run. The in-memory charts span two
-  days and four commits, all after the grouped subtree sweep (`582226e`,
-  `eb16605` on 2026-10-02 and `fd432eb` on 2026-10-03, `4b7b949` on
-  2026-10-03); the file
-  charts reach further back, to `ac53d08` and `0542923` on 2026-10-01,
-  `82f0b36` on 2026-09-23 and `12ec998` on 2026-09-15. Any in-memory figure
-  from before `582226e` carries its commit in the text, because that change
-  moved Zen 5's AVX-512 rows by a fifth and left every other machine flat.
+  days and four builds, all after the grouped subtree sweep (2026-10-02 and
+  2026-10-03); the file charts reach further back, to 2026-10-01 (the
+  grouped window fold), 2026-09-23 and 2026-09-15. Any in-memory figure from
+  before the grouped subtree sweep carries its date in the text, because
+  that change moved Zen 5's AVX-512 rows by a fifth and left every other
+  machine flat.
   The five `--io-sweep` captures carry no commit line at all, only a machine
   and a day.
 - **Several figures come from one sweep rather than from a repeated
   experiment**, and say so where that is the case. A number without an
   alternating pair behind it is a reading, not a result.
-- **The `fd432eb` rows exist only in `docs/data/charts.json`.** The run they
+- **One 2026-10-03 run's rows exist only in `docs/data/charts.json`.** The run they
   came from was not kept as a report, so they cannot be re-read against one;
   where a later run covers the same measurement the page quotes the later
   run, which is why the thread chart's 32-thread rayon point (69.44) and the

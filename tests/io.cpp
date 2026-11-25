@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <initializer_list>
 #include <ios>
 #include <limits>
 #include <optional>
@@ -31,6 +32,7 @@
 // never picks here: instantiating the two with them below keeps the
 // off-platform code compiled AND executed on every platform
 // (on Linux the selector only ever compiles the io_uring backend).
+#include "spec_input.hpp"
 #include "io/polled_io.hpp"
 #include "io/portable/stdio.hpp"
 #if defined(__unix__) || defined(__APPLE__)
@@ -62,34 +64,9 @@ namespace {
 
 namespace fs = std::filesystem;
 
-std::vector<std::byte> make_input(std::size_t len) {
-  std::vector<std::byte> v(len);
-  for (std::size_t i = 0; i < len; ++i) {
-    v[i] = static_cast<std::byte>(i % 251);
-  }
-  return v;
-}
+using b3test::make_input;
 
-struct temp_file {
-  fs::path path;
-  explicit temp_file(const std::vector<std::byte>& content) {
-    path = fs::temp_directory_path() /
-           ("blake3pp_io_test_" + b3test::process_salt() + "_" +
-            std::to_string(counter++));
-    // ostream::write wants char, so the bytes are converted rather than
-    // reinterpreted: one transform and one bulk write.
-    std::string chars(content.size(), '\0');
-    std::ranges::transform(content, chars.begin(),
-                           [](std::byte b) { return static_cast<char>(b); });
-    std::ofstream out(path, std::ios::binary);
-    out.write(chars.data(), static_cast<std::streamsize>(chars.size()));
-  }
-  ~temp_file() {
-    std::error_code ec;
-    fs::remove(path, ec);
-  }
-  static inline int counter = 0;
-};
+using b3test::temp_file;
 
 // Every io_engine enumerator, expanded from the canonical table rather
 // than written out. Nothing public hands this list out -- an engine no
@@ -100,7 +77,7 @@ struct temp_file {
 constexpr blake3pp::io_engine every_io_engine[] = {
 #define BLAKE3PP_IO_ENGINE(enumerator, read_name, write_name, rank, async) \
   blake3pp::io_engine::enumerator,
-#include <blake3pp/detail/io_engine.def>
+#include <blake3pp/detail/io/io_engine.def>
 #undef BLAKE3PP_IO_ENGINE
 };
 
@@ -407,6 +384,63 @@ TEST_CASE("update_file hashes files in sequence, aligned and not") {
     blake3pp::update_file(mixed, fa.path, opts);
     blake3pp::update_file(mixed, fb.path, sched, opts);
     CHECK(mixed.finalize() == expected);
+  }
+}
+
+// The sequential reader hands a file's last window to update_last(),
+// which batches the final chunk on the promise that the message ends
+// there. The promise is not binding: whatever follows the file must hash
+// as if it had not been made, in every mode and at every chunk boundary.
+TEST_CASE("a small file's last window composes with what comes before and after") {
+  std::array<std::byte, blake3pp::key_size> key{};
+  for (std::size_t i = 0; i < key.size(); ++i) {
+    key[i] = static_cast<std::byte>(i * 7 + 1);
+  }
+  const auto make = [&](int mode) {
+    switch (mode) {
+      case 1: return blake3pp::hasher::keyed(key);
+      case 2: return blake3pp::hasher::derive_key("blake3pp update_last test");
+      default: return blake3pp::hasher{};
+    }
+  };
+  const auto prefix = make_input(1500);
+  const auto suffix = make_input(3000);
+  for (const std::size_t len :
+       {std::size_t{0}, std::size_t{1}, std::size_t{1023}, std::size_t{1024},
+        std::size_t{1025}, std::size_t{2048}, std::size_t{8192},
+        std::size_t{8193}, std::size_t{65536}}) {
+    CAPTURE(len);
+    const auto content = make_input(len);
+    const temp_file f(content);
+    for (const int mode : {0, 1, 2}) {
+      CAPTURE(mode);
+      const auto in_memory = [&](std::initializer_list<
+                                 const std::vector<std::byte>*> parts) {
+        blake3pp::hasher h = make(mode);
+        for (const auto* p : parts) {
+          h.update(*p);
+        }
+        return h.finalize();
+      };
+      blake3pp::hasher alone = make(mode);
+      blake3pp::update_file(alone, f.path);
+      CHECK(alone.finalize() == in_memory({&content}));
+
+      blake3pp::hasher after = make(mode);
+      after.update(prefix);
+      blake3pp::update_file(after, f.path);
+      CHECK(after.finalize() == in_memory({&prefix, &content}));
+
+      blake3pp::hasher before = make(mode);
+      blake3pp::update_file(before, f.path);
+      before.update(suffix);
+      CHECK(before.finalize() == in_memory({&content, &suffix}));
+
+      blake3pp::hasher twice = make(mode);
+      blake3pp::update_file(twice, f.path);
+      blake3pp::update_file(twice, f.path);
+      CHECK(twice.finalize() == in_memory({&content, &content}));
+    }
   }
 }
 
@@ -969,7 +1003,7 @@ constexpr unsigned engine_rank(blake3pp::io_engine e) {
 #define BLAKE3PP_IO_ENGINE(enumerator, read_name, write_name, rank, async) \
   case blake3pp::io_engine::enumerator:                                    \
     return (rank);
-#include <blake3pp/detail/io_engine.def>
+#include <blake3pp/detail/io/io_engine.def>
 #undef BLAKE3PP_IO_ENGINE
   }
   return 0;
@@ -1084,7 +1118,8 @@ TEST_CASE("is_async marks the engines that hand the transfer to the OS") {
   const auto content = make_input(256 * 1024);
   const temp_file f(content);
   blake3pp::detail::file_reader r(f.path,
-                                  {.direct_io = false, .async = false});
+                                  {.direct_io = false,
+                                   .engine = {.async = false}});
   const auto e = blake3pp::io_engine_from_string(engine_token(r.backend()));
   CAPTURE(r.backend());
   REQUIRE(e.has_value());
@@ -1269,7 +1304,7 @@ TEST_CASE("an engaged backend is the engine this kernel grants, or says why not"
   {
     const temp_file f(content);
     blake3pp::detail::file_reader r(
-        f.path, {.direct_io = false, .async = true});
+        f.path, {.direct_io = false, .engine = {.async = true}});
     const std::string_view name = r.backend();
     CAPTURE(name);
     CHECK(engaged_or_explained(name, engine));
@@ -1280,7 +1315,7 @@ TEST_CASE("an engaged backend is the engine this kernel grants, or says why not"
         f.path, {.buffer_bytes = 64 * 1024,
                  .queue_depth = 2,
                  .direct_io = false,
-                 .async = true});
+                 .engine = {.async = true}});
     const std::string_view name = w.backend();
     CAPTURE(name);
     CHECK(engaged_or_explained(name, engine_write));
@@ -1335,7 +1370,7 @@ TEST_CASE("reader fallback backends deliver identical data") {
     CAPTURE(direct);
     blake3pp::detail::file_reader r(
         f.path, {.window_bytes = 64 * 1024, .queue_depth = 2,
-                 .direct_io = direct, .async = false});
+                 .direct_io = direct, .engine = {.async = false}});
     MESSAGE("sync backend: " << r.backend());
     blake3pp::hasher h;
     while (auto w = r.next()) {
@@ -1350,8 +1385,8 @@ TEST_CASE("reader fallback backends deliver identical data") {
     CAPTURE(offload);
     blake3pp::detail::file_reader r(
         f.path, {.window_bytes = 64 * 1024, .queue_depth = 2,
-                 .direct_io = false, .async = true,
-                 .offload_submit = offload});
+                 .direct_io = false,
+                 .engine = {.async = true, .offload_submit = offload}});
     MESSAGE("async backend: " << r.backend());
     blake3pp::hasher h;
     while (auto w = r.next()) {
@@ -1504,8 +1539,8 @@ TEST_CASE("writer submit modes deliver identical data") {
     {
       blake3pp::detail::file_writer w(
           f.path, {.buffer_bytes = 64 * 1024, .queue_depth = 2,
-                   .direct_io = false, .async = true,
-                   .offload_submit = offload});
+                   .direct_io = false,
+                   .engine = {.async = true, .offload_submit = offload}});
       MESSAGE("writer backend: " << w.backend());
       std::size_t done = 0;
       while (done < content.size()) {

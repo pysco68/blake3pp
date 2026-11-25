@@ -18,6 +18,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <new>
 #include <span>
 #include <string_view>
@@ -34,6 +35,48 @@ namespace blake3pp::detail {
 // than degrading read by read. The backends check their own constant
 // against this one.
 inline constexpr std::size_t direct_alignment = 4096;
+
+// Which I/O engine a driver or a context may try, the part of every
+// options struct, public or internal, that is not geometry. Per-file
+// settings (direct I/O, preallocation) belong to the file.
+struct io_engine_options {
+  bool async = true;           // the OS's async engine at all
+  bool offload_submit = true;  // io_uring: issue on io-wq (IOSQE_ASYNC)
+  // Windows: prefer the I/O ring (Windows 11) over the completion port
+  // where the machine has one; off selects the port. The engaged rung is
+  // in the file's name.
+  bool ioring = true;
+};
+
+// The engine options of a public options struct. One that has no async
+// field (an io_context, which is asynchronous by definition) asks for the
+// async engine.
+template <class Opts>
+[[nodiscard]] constexpr io_engine_options engine_of(const Opts& o) noexcept {
+  if constexpr (requires { o.async; }) {
+    return {.async = o.async,
+            .offload_submit = o.offload_submit,
+            .ioring = o.ioring};
+  } else {
+    return {.async = true, .offload_submit = o.offload_submit,
+            .ioring = o.ioring};
+  }
+}
+
+// The largest file size and position the library hands the OS: the
+// platforms' offset types (off_t, LONGLONG) are signed 64-bit.
+inline constexpr std::uint64_t max_file_bytes =
+    static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
+
+// Refuses a size no file can have, before anything opens, truncates or
+// preallocates the destination.
+// @throws std::system_error with std::errc::file_too_large.
+inline void require_file_bytes(std::uint64_t bytes) {
+  if (bytes > max_file_bytes) {
+    throw std::system_error(std::make_error_code(std::errc::file_too_large),
+                            "a file size past the largest file offset");
+  }
+}
 
 // steady_clock, absolute: the clock of every transfer stamp the backends
 // take, every counter the pipelines keep, traced or not, and every trace
@@ -103,38 +146,26 @@ struct io_op {
   io_op* owed_prev = nullptr;
   const void* owed_by = nullptr;
 
-  // Sized for whatever transfer type the native backend derives from
+  // Storage for the native backend's transfer type, which derives from
   // transfer_base (uring_context::transfer, aio_context::transfer,
   // windows_context::transfer or gcd_context::transfer, under
-  // src/io/<os>/): only one of those is ever
-  // compiled, so no header here can sizeof/alignof all of them to take
-  // their max. Measured by the "op storage" case in
-  // tests/file_pipeline.cpp, which prints what the build actually has:
-  // the real transfer is 120 bytes aligned to 8 on Linux, and FreeBSD's
-  // carries its request pointer and queue link more, which leaves the
-  // other backends' larger fields (Windows' OVERLAPPED among them) the
-  // rest. What keeps FreeBSD's inside it is
-  // that its 160-byte struct aiocb lives in the CONTEXT's request pool
-  // rather than in the operation; src/io/freebsd/aio.hpp says why the
-  // contract requires that anyway.
-  // A backend that outgrows these numbers fails the static_assert in
-  // emplace_native() below instead of overrunning storage silently, and
+  // src/io/<os>/). Only one of them is compiled into a build, so no
+  // header here can take their maximum; the size and alignment are
+  // asserted instead, in emplace_native() below, so a backend that
+  // outgrows them fails to compile rather than overrunning storage, and
   // native_op_layout() reports the real size for that failure to quote.
-  // Could be derived as sizeof/alignof of a union of the transfer types
-  // instead of asserted, at the cost of pulling every backend's header
-  // into every TU that only needs the concept.
+  // The "op storage" case in tests/file_pipeline.cpp prints what a build
+  // actually has.
   //
-  // WINDOWS is the binding case. It chooses the ring or the port at
-  // runtime, and one transfer type serves both: the completion port's,
+  // Windows is the binding case: it chooses the ring or the port at
+  // runtime and one transfer type serves both, the completion port's,
   // whose OVERLAPPED the ring carries unused (src/io/windows/engine.hpp).
-  // That is 152 bytes, as the Windows build's op-storage case reports.
-  //
-  // 192 leaves 40 bytes over that 152. The slack costs bytes per
-  // operation in flight, and an operation is one window: at the 256-window
-  // ceiling (max_queue_depth) the operations take 48 KiB, against at least
-  // 16 MiB for the windows they point into (256 of the 64 KiB minimum). A
-  // figure trimmed to fit would break on the next field a Windows backend
-  // needs.
+  // FreeBSD's transfer stays small because its struct aiocb lives in the
+  // context's request pool, which src/io/freebsd/aio.hpp requires anyway.
+  // The slack over the largest backend costs bytes per operation in
+  // flight, and an operation is one window, so at most max_queue_depth
+  // operations stand against as many windows of at least 64 KiB; a
+  // figure trimmed to fit would break on the next field a backend needs.
   static constexpr std::size_t storage_size = 192;
   static constexpr std::size_t storage_align = 16;
   alignas(storage_align) std::byte storage[storage_size];

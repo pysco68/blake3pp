@@ -12,10 +12,9 @@
 // upstream's NEON kernel from this alone). always_inline restores the
 // design.
 //
-// It is NOT a no-op on x86-64, contrary to what this comment claimed until
-// the A/B below was actually run (256 MiB, best of 3, interleaved, Zen 3+):
-// GCC 16 scalar +26% / sse42 +9% / avx2 +40%, Clang 22 scalar +18% /
-// sse42 +12% / avx2 +6%. Both frontends outline without it: clang the
+// It is not a no-op on x86-64 either. Measured at 256 MiB, best of 3,
+// interleaved, on Zen 3+: GCC 16 scalar +26% / sse42 +9% / avx2 +40%,
+// Clang 22 scalar +18% / sse42 +12% / avx2 +6%. Both frontends outline without it: clang the
 // whole all_rounds<u32v>, GCC the index_sequence lambda inside it. The
 // reference-kernel bench rows moved <3% across the same runs, which is the
 // noise floor those numbers stand above.

@@ -80,8 +80,8 @@ blake3pp_kernel_switch(STAGED_ROUNDS 1
 # aarch64 SVE2 fixed-length variants: fuse every rot<N>(x ^ y) in the round
 # into one XAR instruction instead of eor+tbl / eor+shl+sri, the reason an
 # SVE2 kernel beats NEON at the same 128-bit width. Measured on Neoverse V2
-# (GCP Axion): 1.89 vs 1.61 GiB/s single-thread, off-vs-on the whole
-# difference. See xor_rot in src/kernel/rotate.hpp.
+# (GCP Axion), single thread: 1.89 GiB/s with it and 1.61 without, close
+# to the NEON kernel's 1.59. See xor_rot in src/kernel/rotate.hpp.
 blake3pp_kernel_switch(XAR_ROTATE 1
   "aarch64 SVE2: fuse xor+rotate into a single XAR instead of eor + rotate")
 
@@ -146,12 +146,13 @@ target_compile_definitions(blake3pp_features
   INTERFACE "BLAKE3PP_MAX_SIMD_DEGREE=${BLAKE3PP_MAX_SIMD_DEGREE}")
 
 # The deepest queue the I/O engines and the pipeline accept
-# (include/blake3pp/detail/io_geometry.hpp). A device is not what bounds it
+# (include/blake3pp/detail/plan/io_geometry.hpp). A device is not what bounds it
 # -- NVMe takes tens of thousands of outstanding commands -- the arena is:
 # every window in flight costs window_bytes, so 256 at the default 8 MiB
-# window is 2 GiB, and the measured sweet spot on every device so far is
-# four to eight. The ceiling is a guard against a typo, and a caller who
-# knows the device and the budget moves it.
+# window is 2 GiB, and the measured devices land at a depth of four to
+# eight, or sixteen where they want more bytes in flight
+# (docs/performance.md). The ceiling is a guard against a typo, and a
+# caller who knows the device and the budget moves it.
 set(BLAKE3PP_MAX_QUEUE_DEPTH "" CACHE STRING
   "Deepest I/O queue a caller may ask for [default 256]")
 if(BLAKE3PP_MAX_QUEUE_DEPTH)

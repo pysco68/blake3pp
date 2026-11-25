@@ -13,7 +13,7 @@
 #include <span>
 #include <system_error>
 
-#include <blake3pp/detail/driver.hpp>
+#include <blake3pp/detail/drivers/driver.hpp>
 
 namespace blake3pp::detail::io_impl {
 
@@ -29,7 +29,7 @@ struct transfer_base {
 };
 
 // device_time, the one the drivers report, is declared in
-// detail/driver.hpp because it crosses the pimpl. It is stamped by
+// detail/drivers/driver.hpp because it crosses the pimpl. It is stamped by
 // whoever performs a transfer, the only place the device's own time can
 // be told apart from a span of the pipeline's timeline: a lane stamps
 // around its own pread, which excludes its wait for a lane, and an

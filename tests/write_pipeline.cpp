@@ -29,10 +29,10 @@
 #include <windows.h>
 #endif
 
-#include <blake3pp/detail/write_pipeline.hpp>
+#include <blake3pp/detail/pipeline/write_pipeline.hpp>
 #include <blake3pp/parallel.hpp>
 #include <blake3pp/parallel_backend.hpp>
-#include <blake3pp/detail/waiter.hpp>
+#include <blake3pp/detail/drivers/waiter.hpp>
 #include <blake3pp/parallel_io.hpp>
 #include <blake3pp/trace.hpp>
 
@@ -67,19 +67,7 @@ void fill_from_offset(std::span<std::byte> out, std::uint64_t off) noexcept {
   return blake3pp::hash(std::span<const std::byte>{all});
 }
 
-struct temp_path {
-  fs::path path;
-  temp_path() {
-    path = fs::temp_directory_path() /
-           ("blake3pp_wp_" + b3test::process_salt() + "_" +
-            std::to_string(counter++));
-  }
-  ~temp_path() {
-    std::error_code ec;
-    fs::remove(path, ec);
-  }
-  static inline int counter = 0;
-};
+using b3test::temp_path;
 
 [[nodiscard]] blake3pp::digest hash_of(const fs::path& p) {
   return blake3pp::hash_file(p);
@@ -296,6 +284,44 @@ TEST_CASE("a generated file is exactly what the generator described") {
       }
     }
   }
+}
+
+// A size no file can have is refused before the destination is opened:
+// an existing file keeps its contents, rather than being truncated by an
+// open whose preallocation then fails.
+TEST_CASE("a write past the largest file offset leaves the destination alone") {
+  auto sched = blake3pp::get_parallel_scheduler();
+  constexpr std::uint64_t past = std::uint64_t{1} << 63;
+  const temp_path out;
+  blake3pp::write_file(out.path, 4096, fill_from_offset);
+  REQUIRE(size_of(out.path) == 4096);
+  const blake3pp::digest before = hash_of(out.path);
+  const auto refused = [](const std::system_error& e) {
+    return e.code() == std::errc::file_too_large;
+  };
+
+  bool sequential_refused = false;
+  try {
+    blake3pp::write_file(out.path, past, fill_from_offset);
+  } catch (const std::system_error& e) {
+    sequential_refused = refused(e);
+  }
+  CHECK(sequential_refused);
+
+  bool parallel_refused = false;
+  try {
+    blake3pp::write_file(out.path, past, fill_from_offset, sched);
+  } catch (const std::system_error& e) {
+    parallel_refused = refused(e);
+  }
+  CHECK(parallel_refused);
+
+  std::error_code ec;
+  (void)blake3pp::write_file(out.path, past, fill_from_offset, ec);
+  CHECK(ec == std::errc::file_too_large);
+
+  CHECK(size_of(out.path) == 4096);
+  CHECK(hash_of(out.path) == before);
 }
 
 #if defined(_WIN32)
@@ -806,7 +832,7 @@ TEST_CASE("a sink faster than the generator feeds the diagnosis coherent counter
 }
 
 TEST_CASE("a slow sink feeds the diagnosis coherent counters on the write side") {
-  // One server holding each write for 8 ms against the whole pool
+  // One server holding each write for 2 ms against the whole pool
   // generating. The reading, device-limited, turns on the device's queue
   // share and on the fill's and the device's shares of the wall clock,
   // which load moves; it is asserted in tests/diagnosis.cpp. The run
@@ -814,7 +840,7 @@ TEST_CASE("a slow sink feeds the diagnosis coherent counters on the write side")
   // guarantees.
   auto sched = blake3pp::get_parallel_scheduler();
   constexpr std::size_t win = 64 * 1024;
-  constexpr std::chrono::nanoseconds service{8'000'000};
+  constexpr std::chrono::nanoseconds service{2'000'000};
   const std::uint64_t size = 48 * win;
 
   const auto r =

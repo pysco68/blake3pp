@@ -213,7 +213,7 @@ blake3pp::to_string(e, blake3pp::io_direction::write);  // "pwrite", ...
 
 Both lists are best-first, and `available_io_engines().front()` is
 `best_io_engine()`. The enum and the names come from
-`include/blake3pp/detail/io_engine.def`, as `arch` comes from
+`include/blake3pp/detail/io/io_engine.def`, as `arch` comes from
 `arch.def`.
 
 `to_string()` gives the same word a `backend` string starts with, so
@@ -532,8 +532,8 @@ stack does not depend on the input size.
 **It shrinks the table, and nothing else.** A smaller budget means fewer,
 larger parts, and the sweep that reduces a part has the same frame
 whatever the part's size, so the agents' stacks stay where they are. What
-changes is the calling thread's table and how many parts there are to
-balance across agents.
+changes is the table and how many parts there are to balance across
+agents.
 
 **Nothing catches an undersized thread.** The checks on `stack_budget`
 are `consteval` and reject a malformed budget — not a multiple of 32

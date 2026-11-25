@@ -10,6 +10,7 @@
 #include <blake3pp/blake3pp.hpp>
 #include <doctest/doctest.h>
 
+#include "spec_input.hpp"
 #include "test_vectors.hpp"
 
 namespace {
@@ -24,14 +25,7 @@ namespace {
   return blake3pp::to_string(a);
 }
 
-// The spec's test input: input_len bytes of the repeating pattern 0..250.
-std::vector<std::byte> make_input(std::size_t len) {
-  std::vector<std::byte> v(len);
-  for (std::size_t i = 0; i < len; ++i) {
-    v[i] = static_cast<std::byte>(i % 251);
-  }
-  return v;
-}
+using b3test::make_input;
 
 TEST_SUITE("official_vectors") {
 
@@ -65,71 +59,41 @@ TEST_CASE("derive_key matches every official vector") {
   }
 }
 
-// Every compiled variant that this machine can run, against the full
-// 131-byte vectors in all three modes: the wide-output kernel
-// (xof_many) is vector-verified per variant, not only the digest.
-TEST_CASE("all modes match the full 131-byte vectors on every available arch") {
+// Every variant this machine can run, and automatic dispatch, against the
+// full 131-byte vectors in all three modes. Each hasher is checked through
+// both finalization forms, the digest and the extended output into a span,
+// and finalized twice, since finalizing does not consume it.
+TEST_CASE("every runnable arch and auto dispatch match the full vectors, all modes") {
   constexpr std::string_view key_str = blake3pp::testvec::key;
   const auto key =
       std::as_bytes(std::span<const char, 32>{key_str.data(), 32});
   using blake3pp::to_hex;
 
-  for (const auto a : blake3pp::available_arches()) {
+  const auto available = blake3pp::available_arches();
+  std::vector<blake3pp::arch> arches(available.begin(), available.end());
+  arches.push_back(blake3pp::arch::auto_detect);
+  for (const auto a : arches) {
     CAPTURE(arch_name(a));
     for (const auto& c : blake3pp::testvec::cases) {
       CAPTURE(c.input_len);
       const auto input = make_input(c.input_len);
-      std::vector<std::byte> out(std::string_view{c.hash}.size() / 2);  // 131
-
-      blake3pp::hasher h{a};
-      h.update(input);
-      h.finalize(out);
-      CHECK(to_hex(out) == c.hash);
-
-      blake3pp::hasher kh = blake3pp::hasher::keyed(key, a);
-      kh.update(input);
-      kh.finalize(out);
-      CHECK(to_hex(out) == c.keyed_hash);
-
-      blake3pp::hasher dk =
-          blake3pp::hasher::derive_key(blake3pp::testvec::context, a);
-      dk.update(input);
-      dk.finalize(out);
-      CHECK(to_hex(out) == c.derive_key);
+      const auto check = [&](std::string_view mode, blake3pp::hasher h,
+                             std::string_view expected) {
+        CAPTURE(mode);
+        h.update(input);
+        std::vector<std::byte> out(expected.size() / 2);  // 131
+        h.finalize(out);
+        CHECK(to_hex(out) == expected);
+        CHECK(h.finalize().to_hex() == expected.substr(0, 64));
+        h.finalize(out);
+        CHECK(to_hex(out) == expected);
+      };
+      check("plain", blake3pp::hasher{a}, c.hash);
+      check("keyed", blake3pp::hasher::keyed(key, a), c.keyed_hash);
+      check("derive_key",
+            blake3pp::hasher::derive_key(blake3pp::testvec::context, a),
+            c.derive_key);
     }
-  }
-}
-
-// The official vectors carry 131 bytes of extended output per case, so XOF
-// lets these tests check every byte of every mode rather than the 32-byte
-// prefix alone.
-TEST_CASE("extended output matches the full 131-byte vectors, all modes") {
-  constexpr std::string_view key_str = blake3pp::testvec::key;
-  const auto key =
-      std::as_bytes(std::span<const char, 32>{key_str.data(), 32});
-
-  using blake3pp::to_hex;
-
-  for (const auto& c : blake3pp::testvec::cases) {
-    CAPTURE(c.input_len);
-    const auto input = make_input(c.input_len);
-    std::vector<std::byte> out(std::string_view{c.hash}.size() / 2);  // 131
-
-    blake3pp::hasher h;
-    h.update(input);
-    h.finalize(out);
-    CHECK(to_hex(out) == c.hash);
-
-    blake3pp::hasher kh = blake3pp::hasher::keyed(key);
-    kh.update(input);
-    kh.finalize(out);
-    CHECK(to_hex(out) == c.keyed_hash);
-
-    blake3pp::hasher dk =
-        blake3pp::hasher::derive_key(blake3pp::testvec::context);
-    dk.update(input);
-    dk.finalize(out);
-    CHECK(to_hex(out) == c.derive_key);
   }
 }
 
@@ -199,28 +163,6 @@ TEST_CASE("a default-constructed digest is all zero bytes") {
 TEST_CASE("known answer for the empty input") {
   CHECK(blake3pp::hash(std::string_view{}).to_hex() ==
         "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262");
-}
-
-TEST_CASE("every available arch matches the official vectors") {
-  // Every enumerator, not a hand-kept list: a newly added variant is
-  // vector-checked here (when runnable) with no test edit.
-  for (const auto a : blake3pp::all_arches()) {
-    if (a == blake3pp::arch::auto_detect) {
-      continue;
-    }
-    if (!blake3pp::is_available(a)) {
-      MESSAGE("skipping unavailable arch: " << arch_name(a));
-      continue;
-    }
-    CAPTURE(arch_name(a));
-    for (const auto& c : blake3pp::testvec::cases) {
-      CAPTURE(c.input_len);
-      const auto input = make_input(c.input_len);
-      blake3pp::hasher h{a};
-      h.update(input);
-      CHECK(h.finalize().to_hex() == std::string(c.hash).substr(0, 64));
-    }
-  }
 }
 
 }  // TEST_SUITE

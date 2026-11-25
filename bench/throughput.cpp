@@ -16,8 +16,8 @@
 // each, and fold the per-message digests. They exist per kernel and for
 // both implementations end-to-end (blake3pp_8k, reference_8k), which is
 // the short-message path by itself: eight chunks have no long run to
-// amortise a batch over. The Rust crate's harness in the talknotes
-// workspace prints the same row.
+// amortise a batch over. The Rust comparison harness (bench/compare)
+// prints the same row.
 //
 // The single-thread rows run INTERLEAVED instead of row-by-row: a pass is
 // one rep of every row, with the start row rotated per pass. Each row also
@@ -530,9 +530,9 @@ int main(int argc, char** argv) {
   // the message ends there (update_last, which is what a one-shot does).
   // Eight chunks is half a 16-lane batch and a whole 8-lane one, so where
   // the long rows above amortise every remainder, this row is the
-  // remainder path itself -- padded out, or handed to a narrower kernel --
-  // and it is where the kernels' own thresholds show. Every 8 KiB row in
-  // this bench hashes a complete message this way, so they compare
+  // remainder path itself -- padded out, or compressed one input at a
+  // time -- and it is where the kernels' own thresholds show. Every 8 KiB
+  // row in this bench hashes a complete message this way, so they compare
   // directly, here and across implementations.
   for (const auto a : arches) {
     if (!blake3pp::is_available(a)) {

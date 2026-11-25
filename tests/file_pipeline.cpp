@@ -6,7 +6,7 @@
 // states, and whether those compose with then, let_value and
 // continues_on. The answer differs per provider, and the diagnostics
 // when it goes wrong name provider internals instead of the sender at
-// fault. Each rule in <blake3pp/detail/ex_compat.hpp> comes from one of
+// fault. Each rule in <blake3pp/detail/exec/ex_compat.hpp> comes from one of
 // the failures below.
 //
 // The rest drive the io driver, the window scope and
@@ -52,11 +52,11 @@
 #include "temp_names.hpp"
 #include "test_schedulers.hpp"
 
-#include <blake3pp/detail/ex_compat.hpp>
-#include <blake3pp/detail/file_pipeline.hpp>
-#include <blake3pp/detail/io_driver.hpp>
+#include <blake3pp/detail/exec/ex_compat.hpp>
+#include <blake3pp/detail/pipeline/file_pipeline.hpp>
+#include <blake3pp/detail/drivers/io_driver.hpp>
 #include <blake3pp/parallel.hpp>
-#include <blake3pp/detail/waiter.hpp>
+#include <blake3pp/detail/drivers/waiter.hpp>
 #include <blake3pp/parallel_io.hpp>
 #include <blake3pp/trace.hpp>
 #include <doctest/doctest.h>
@@ -361,24 +361,7 @@ std::vector<std::byte> pattern(std::size_t len, std::uint32_t seed) {
   return v;
 }
 
-struct temp_file {
-  fs::path path;
-  explicit temp_file(const std::vector<std::byte>& content) {
-    path = fs::temp_directory_path() /
-           ("blake3pp_pipe_test_" + b3test::process_salt() + "_" +
-            std::to_string(counter++));
-    std::string chars(content.size(), '\0');
-    std::ranges::transform(content, chars.begin(),
-                           [](std::byte b) { return static_cast<char>(b); });
-    std::ofstream out(path, std::ios::binary);
-    out.write(chars.data(), static_cast<std::streamsize>(chars.size()));
-  }
-  ~temp_file() {
-    std::error_code ec;
-    fs::remove(path, ec);
-  }
-  static inline int counter = 0;
-};
+using b3test::temp_file;
 
 // A scripted driver: the file is a span of bytes, and the test decides
 // in what order, in how many pieces and how successfully the reads
@@ -1455,15 +1438,25 @@ TEST_CASE("update_file over a scheduler takes the pipeline and agrees") {
   blake3pp::update_file(h, f.path, sched, {.window_bytes = 64 * 1024});
   CHECK(h.finalize() == blake3pp::hash(content));
 
-  // A hasher that is not on a window boundary cannot absorb windows as
-  // subtrees; it takes the sequential path and must still agree.
+  // A hasher that is not on a window boundary takes one short first
+  // window, which brings it back onto the grid, and the rest of the file
+  // fans out on the pool like any other.
+  std::vector<blake3pp::window_record> records(16);
+  blake3pp::trace_buffer trace(records);
   blake3pp::hasher part;
   part.update(std::span(content).first(1000));
-  blake3pp::update_file(part, f.path, sched, {.window_bytes = 64 * 1024});
+  blake3pp::update_file(part, f.path, sched,
+                        {.window_bytes = 64 * 1024, .trace = &trace});
   blake3pp::hasher ref;
   ref.update(std::span(content).first(1000));
   ref.update(content);
   CHECK(part.finalize() == ref.finalize());
+  REQUIRE_FALSE(trace.windows().empty());
+  CHECK((trace.windows().front().flags &
+         blake3pp::window_record::flag_short_first) != 0);
+  CHECK(std::ranges::any_of(trace.windows(), [](const auto& w) {
+    return (w.flags & blake3pp::window_record::flag_parallel) != 0;
+  }));
 }
 
 // Runs the pipeline over the fake driver and returns the scope, so a
@@ -1981,30 +1974,6 @@ TEST_CASE("an 8 MiB window is absorbed like any other") {
   blake3pp::hasher h;
   fake_run(h, content, win, sched, 4, {.order = {1, 0}});
   CHECK(h.finalize() == blake3pp::hash(content));
-}
-
-TEST_CASE("prior content decides which path a file takes") {
-  auto sched = blake3pp::get_parallel_scheduler();
-  constexpr std::size_t win = 64 * 1024;
-  const std::size_t len = 4 * win + 99;
-  const auto content = pattern(len, 73);
-  const temp_file f(content);
-
-  // A hasher already on a window boundary keeps the pipeline; one that
-  // is not falls back to the sequential loop. Both must agree with a
-  // hasher fed the same bytes by hand.
-  for (const std::size_t prior : {win, win + 1}) {
-    CAPTURE(prior);
-    const auto head = pattern(prior, 74);
-    blake3pp::hasher h;
-    h.update(head);
-    blake3pp::update_file(h, f.path, sched, {.window_bytes = win});
-
-    blake3pp::hasher ref;
-    ref.update(head);
-    ref.update(content);
-    CHECK(h.finalize() == ref.finalize());
-  }
 }
 
 TEST_CASE("a read error at one window surfaces once") {
@@ -2813,6 +2782,7 @@ TEST_CASE("prior content sets the window grid and the open mode") {
       9 * 1024,      // a chunk multiple that is not a multiple of 4096
       100,           // not even a chunk
       win - 1,       // one byte short of the grid
+      win + 1,       // one byte past it
   };
   for (const std::size_t prior : priors) {
     CAPTURE(prior);
@@ -2985,16 +2955,14 @@ TEST_CASE("a narrow arena feeds the diagnosis coherent counters") {
 
 TEST_CASE("a slow device under a wide arena feeds the diagnosis coherent counters") {
   // The arena is four times the queue and the device serves one window
-  // per 8 ms through a single server. A run on a real clock can assert
+  // per 2 ms through a single server. A run on a real clock can assert
   // what the pipeline decides and what the device model guarantees. The
   // reading, device-limited, turns on the share of the wall clock the
-  // device's queue was occupied, which load takes down: an idle box read
-  // 0.95 against the band of 0.9, and a sanitizer lane under `ctest -j4`
-  // beside a build read less. The reading is asserted in
+  // device's queue was occupied, which load takes down; it is asserted in
   // tests/diagnosis.cpp against hand-built counters of this shape.
   auto sched = blake3pp::get_parallel_scheduler();
   constexpr std::size_t win = 64 * 1024;
-  constexpr std::chrono::nanoseconds service{8'000'000};
+  constexpr std::chrono::nanoseconds service{2'000'000};
   const auto content = pattern(48 * win, 212);
   const blake3pp::detail::pipeline_plan plan{win, 2, 8, 0, false};
 
@@ -3031,10 +2999,12 @@ TEST_CASE("a device faster than the pool feeds the diagnosis coherent counters")
   // copies no byte, and a wide arena so the pool never waits for bytes:
   // the pool spends the run on the compress.
   auto sched = blake3pp::get_parallel_scheduler();
-  constexpr std::size_t win = 4 * 1024 * 1024;
+  // A window that still fans out over the pool at the default budget;
+  // the window count, not its size, is what the counters check.
+  constexpr std::size_t win = 256 * 1024;
   // A kilobyte past a window multiple, so the last window -- the one the
   // hasher takes whole, on the driver's own thread -- is a kilobyte and
-  // not four megabytes of serial tail inside the measurement.
+  // not a whole window of serial tail inside the measurement.
   const auto content = pattern(64 * win + 1024, 213);
   const blake3pp::detail::pipeline_plan plan{win, 4, 6, 0, false};
 
@@ -3075,7 +3045,7 @@ TEST_CASE("a wide arena feeds the diagnosis coherent counters") {
 
   const auto r =
       diagnose_run(sched, content, plan, b3test::suite_pool_threads(),
-                   {.service = std::chrono::nanoseconds{2'000'000}, .knee = 16});
+                   {.service = std::chrono::nanoseconds{500'000}, .knee = 16});
   report("wide arena", r);
 
   // The geometry the plan fixes.

@@ -1,4 +1,4 @@
-// The platform's read of a stream, for detail/pipe_driver.hpp.
+// The platform's read of a stream, for detail/drivers/pipe_driver.hpp.
 //
 // Everything platform-shaped about reading a pipe lives here, so the
 // driver that windows one stays a standard-library header the pipeline
@@ -10,7 +10,7 @@
 // ran dry: the queue is empty, so a full pipe is never left undrained.
 
 #include <blake3pp/detail/cpu_relax.hpp>
-#include <blake3pp/detail/pipe_driver.hpp>
+#include <blake3pp/detail/drivers/pipe_driver.hpp>
 
 #include <algorithm>
 #include <cerrno>
@@ -217,9 +217,8 @@ namespace {
 // A probe is a system call, so stream_watch paces them by the clock, one
 // per microsecond, rather than by a count of pause instructions, whose
 // cost differs from core to core. Measured on Linux, the watch lowered
-// total CPU across producer and consumer (13% at 512-byte producer
-// writes, 19% at 4 KiB): the sleeps it removes were themselves system
-// time.
+// total CPU across producer and consumer at 512-byte and 4 KiB producer
+// writes: the sleeps it removes were themselves system time.
 //
 // One probe precedes every read of a blocking descriptor, and what it
 // costs is a property of the platform, not of the watch. On Linux a

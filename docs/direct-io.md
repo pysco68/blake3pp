@@ -32,7 +32,8 @@ first reopen and, if that is refused, asks again for the asynchronous
 handle alone before falling back further. The asynchrony is kept on its
 own deliberately: `NO_BUFFERING` is usually what a filesystem (SMB
 shares, some virtual volumes) actually rejects, and buffered-but-async
-reads measure within noise of direct-and-async ones on Windows, so
+reads measured within noise of direct-and-async ones on the Windows
+machines tried, so
 giving up both together for a refusal that only concerned one of them
 would discard the half that still works.
 
@@ -159,7 +160,7 @@ be bypassed. Which rung was engaged is reported after the fact.
 
 Every reader and writer names the rung it landed on. A name starts
 with an engine token and continues with the decorations that open
-earned. The token comes from `include/blake3pp/detail/io_engine.def`,
+earned. The token comes from `include/blake3pp/detail/io/io_engine.def`,
 which also generates the `blake3pp::io_engine` enum and
 `to_string()`; `compiled_io_engines()`, `available_io_engines()` and
 `best_io_engine()` give the same words without opening anything. The

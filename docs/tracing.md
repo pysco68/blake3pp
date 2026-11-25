@@ -214,12 +214,13 @@ answers "is the driver the bottleneck" and neither end on its own, so
 `device_wait` and `starved` separate the two.
 
 `device_wait / transfers_landed` is the device's mean per-window
-latency. Against `device_wait_min` the same mean says how queued the
-device was: a mean at the depth times the minimum is a queue that was full
-for the run, and a mean at the minimum is a device that served every
-transfer alone and had capacity to spare. The absolute latency says
-neither on its own, since a queue's latency is proportional to its depth
-by construction.
+latency. Against `device_wait_min` the same mean is read for how queued
+the device was: a mean at the depth times the minimum reads as a queue
+that was full for the run, a mean at the minimum as a device with nothing
+queued behind each transfer. Both are inferences from the run's timings,
+not observations of the device's queue. The absolute latency says neither
+on its own, since a queue's latency is proportional to its depth by
+construction.
 
 `queue_depth_final` is the geometry to pass back as `queue_depth` to
 repeat a run.

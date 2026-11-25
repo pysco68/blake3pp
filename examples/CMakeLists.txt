@@ -18,6 +18,7 @@ if(BLAKE3PP_WITH_IO)
 endif()
 
 list(SORT _examples)
+set(_pooled_examples 06-multi-core 09-one-file-two-ways)
 
 foreach(_example IN LISTS _examples)
   string(REPLACE "-" "_" _target "blake3pp_example_${_example}")
@@ -33,5 +34,9 @@ foreach(_example IN LISTS _examples)
   # library it documents.
   if(BLAKE3PP_BUILD_TESTS)
     add_test(NAME ${_target} COMMAND ${_target})
+    # These two hash over the process-wide pool, which takes every core.
+    if(_example IN_LIST _pooled_examples)
+      set_tests_properties(${_target} PROPERTIES RUN_SERIAL TRUE)
+    endif()
   endif()
 endforeach()

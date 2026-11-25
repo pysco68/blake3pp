@@ -50,14 +50,15 @@
 #include <utility>
 #include <vector>
 
+#include "io/completion_context.hpp"
 #include "io/fd.hpp"
 #include "io/io_context.hpp"
 #include "io/ladder.hpp"
 #include "io/lanes.hpp"
+#include "io/offset.hpp"
 #include "io/options.hpp"
-#include "io/waiter.hpp"
-#include "io/completion_context.hpp"
 #include "io/posix/file.hpp"
+#include "io/waiter.hpp"
 
 namespace blake3pp::detail::io_impl {
 
@@ -198,7 +199,7 @@ class aio_engine {
       if (how.write && how.preallocate_bytes > 0) {
         [[maybe_unused]] const int refused =
             ::posix_fallocate(fd_plain(), 0,
-                              static_cast<off_t>(how.preallocate_bytes));
+                              os_offset<::off_t>(how.preallocate_bytes));
       }
       bool direct_refused = false;
       if (how.direct_io) {
@@ -218,7 +219,7 @@ class aio_engine {
     // Trims a preallocation back to what was written. Harmless when
     // nothing was preallocated, which is what a reader's file is.
     void set_size(std::uint64_t bytes) {
-      if (::ftruncate(fd_plain(), static_cast<off_t>(bytes)) != 0) {
+      if (::ftruncate(fd_plain(), os_offset<::off_t>(bytes)) != 0) {
         throw_errno("ftruncate");
       }
     }
@@ -337,7 +338,7 @@ class aio_engine {
     req->op = &op;
     std::memset(&req->cb, 0, sizeof req->cb);
     req->cb.aio_fildes = piece.fd;
-    req->cb.aio_offset = static_cast<off_t>(op.position());
+    req->cb.aio_offset = os_offset<::off_t>(op.position());
     // aio_buf is `volatile void *`, so a write's source loses its const
     // on the way in; the kernel only reads it, which is what LIO_WRITE
     // means.

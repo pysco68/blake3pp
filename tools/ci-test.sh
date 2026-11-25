@@ -131,18 +131,11 @@ case "${preset}" in
     ;;
 esac
 
-# Tests that run threads of their own, or measure something: giving them
-# a core each while the rest of the suite saturates the machine makes
-# both slower and the timing-sensitive ones flaky. Everything else is a
-# single-core computation and parallelises freely (measured on a full
-# qemu lane: 18 s serial against 5 s at -j8, same 80 passes).
-CTEST_SERIAL='parallel|multi-core|quadrant|pool|thread|bench_smoke|bench_file_smoke|stdin_parallel|gen_threads|hashes files in sequence'
-
 # A failing pass does not stop the rest: every configuration of the
-# emulator matrix, and both halves of each, run to the end, and the
-# script fails once at the bottom naming all of them. One broken
-# variant otherwise hides whatever the other configurations would have
-# said, which on a cross lane is most of the information in the run.
+# emulator matrix runs to the end, and the script fails once at the bottom
+# naming all of them. One broken variant otherwise hides whatever the
+# other configurations would have said, which on a cross lane is most of
+# the information in the run.
 
 run_ctest() {  # <label> [QEMU_CPU value] [extra ctest args...]
   local label=$1 cpu=${2-}
@@ -150,18 +143,15 @@ run_ctest() {  # <label> [QEMU_CPU value] [extra ctest args...]
   echo "::group::ctest ${preset} [${label}]"
   local -a env_prefix=(env -u QEMU_CPU)
   [ -n "${cpu}" ] && env_prefix=(env "QEMU_CPU=${cpu}")
-  # The parallel half must select tests: an empty selection there means
-  # discovery produced nothing -- a suite that did not link, a renamed
-  # binary -- and ignoring it is a green leg that ran no test at all. The
-  # serial half may legitimately be empty, because a preset whose suite is
-  # one aggregate entry (wasm) matches neither pattern and lands in the
-  # parallel half.
+  # One pass: each test says what it takes of the machine where it is
+  # registered (PROCESSORS for one that runs a pool, RUN_SERIAL for one
+  # that must run alone), and ctest packs -j<N> by it. The pass must select
+  # tests: an empty selection means discovery produced nothing -- a suite
+  # that did not link, a renamed binary -- and ignoring it is a green leg
+  # that ran no test at all.
   "${env_prefix[@]}" ctest --test-dir "${build_dir}" --output-on-failure \
-    --no-tests=error -j"$(nproc)" -E "${CTEST_SERIAL}" "$@" \
-    || failed_passes+=("${label} (parallel)")
-  "${env_prefix[@]}" ctest --test-dir "${build_dir}" --output-on-failure \
-    --no-tests=ignore -R "${CTEST_SERIAL}" "$@" \
-    || failed_passes+=("${label} (serial)")
+    --no-tests=error -j"$(nproc)" "$@" \
+    || failed_passes+=("${label}")
   echo "::endgroup::"
 }
 
@@ -258,7 +248,9 @@ case "${preset}" in
     # routine built with z14 instructions SIGILLs (strtold's wfaxb, which
     # every floating-point CLI11 option reaches).
     if [[ "${preset}" == *zigmusl* ]]; then
-      run_ctest no-vxe "max,vxeh=off"
+      # vxeh2 (z15) goes too: left on without vxeh, qemu warns about it on
+      # stderr, which a test that checks for silence then reads.
+      run_ctest no-vxe "max,vxeh=off,vxeh2=off"
     fi
     # (max,vx=off is NOT a runnable config: Ubuntu's s390x userland
     # baseline is z15, and removing vx kills ld.so before

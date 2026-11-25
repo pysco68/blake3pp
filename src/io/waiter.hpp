@@ -24,7 +24,7 @@
 
 #include "io/fd.hpp"
 #else
-#include <blake3pp/detail/waiter.hpp>
+#include <blake3pp/detail/drivers/waiter.hpp>
 #endif
 
 namespace blake3pp::detail::io_impl {

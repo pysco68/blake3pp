@@ -93,9 +93,14 @@ endif()
 # coverage lanes would otherwise report as dead.
 add_test(NAME bench_smoke
   COMMAND blake3pp_bench --size 4 --reps 1 --cooldown 0 --threads 2)
+# Two threads, under what the root CMakeLists asks for a threaded test.
+set_tests_properties(bench_smoke PROPERTIES
+  ${_blake3pp_threaded_test_properties})
 if(TARGET blake3pp_bench_file)
   add_test(NAME bench_file_smoke
     COMMAND blake3pp_bench_file --make 8 --reps 1 --cooldown 0 --threads 2)
+  set_tests_properties(bench_file_smoke PROPERTIES
+    ${_blake3pp_threaded_test_properties})
 endif()
 
 # Sizes and device models past what the code can represent are refused

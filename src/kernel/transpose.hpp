@@ -191,30 +191,17 @@ BLAKE3PP_FORCE_INLINE void shuffle_store(const u32v (&w)[16],
 // Whether the shuffle network transposes this width, or the staging gather
 // below does.
 //
-// One escape, for GCC with a raw vector-extension register at eight lanes
-// where AVX-512 is available. The three conditions are each measured, not
-// guessed, and dropping any one of them makes the choice wrong somewhere:
-//
-//   the ISA, because what goes wrong is the instruction GCC picks for the
-//   network's cross-lane stage. With AVX-512 enabled it emits 50 vpermt2d,
-//   one index-register permute per stage: fewer instructions than the
-//   alternative and a longer critical path. With only AVX2 the same source
-//   becomes 36 vperm2i128, immediate-encoded and cheap, and then the
-//   network WINS (3.64 against the gather's 2.95 on Zen 3+).
-//
-//   the register type, because over a std::simd register the network wins
-//   under GCC too, by 30% (avx2 kernel, 3.46 against 2.6). Only a provider
-//   whose register is the vector-extension type itself takes this path.
-//
-//   the compiler, because clang's lowering of the same network is healthy:
-//   4.57 where GCC manages 2.54.
-//
-// Measured on Zen 5, chunk shape at eight lanes with AVX-512 flags: 2.54
-// GiB/s through the network, 3.82 through the gather. The gather's object
-// has MORE stack traffic (1305 operands against 1175), so the cost is the
-// permute chain, not spilling. The other half of this backend is already
-// right: forcing the byte rotates to shift-or there makes it worse still
-// (2.31), as the table in rotate.hpp predicts.
+// One escape: GCC with a raw vector-extension register at eight lanes
+// where AVX-512 is available takes the gather, because GCC lowers the
+// network's cross-lane stage there to one index-register permute
+// (vpermt2d) per stage, fewer instructions than the gather with a longer
+// critical path. All three conditions are needed: with only AVX2 the
+// same source becomes immediate-encoded vperm2i128 and the network wins;
+// over a std::simd register the network wins under GCC too; and clang's
+// lowering of the same network is healthy. Only a provider whose
+// register is the vector-extension type itself takes this path. The
+// measurements are in docs/performance.md, "Two spellings the compiler
+// decides".
 //
 // No variant in the default matrix is in this position, since naming a
 // non-native width is what BLAKE3PP_FORCE_VEXT exists for (simd_facade.hpp).
@@ -223,12 +210,11 @@ BLAKE3PP_FORCE_INLINE void shuffle_store(const u32v (&w)[16],
 //
 // One predicate governs BOTH transposes, the message load and the chaining
 // value epilogue below, because it is the same 8x8 network in both and the
-// same lowering. In this configuration that is not free either way: measured
-// there, sending the epilogue to the stack with the loads costs 8% of the
-// one-block shape and saves 1.8% of the sixteen-block one. A single
-// compile-time choice cannot have both, and trading one shape for the other
-// in a configuration nothing ships was not worth a second predicate. An
-// experiment that does ship a narrow width should measure its own shapes.
+// same lowering. In this configuration the two shapes pull in opposite
+// directions by a few percent, and a single compile-time choice cannot
+// have both; an experiment that ships a narrow width should measure its
+// own shapes. BLAKE3PP_KERNEL_VEXT_W8_GATHER (cmake/ArchKernels.cmake)
+// off restores the network for the A/B.
 #ifndef BLAKE3PP_KERNEL_VEXT_W8_GATHER
 #define BLAKE3PP_KERNEL_VEXT_W8_GATHER 1
 #endif

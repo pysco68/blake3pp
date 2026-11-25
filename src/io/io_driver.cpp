@@ -6,7 +6,7 @@
 // backend's operation inside the caller-owned io_op and putting the
 // arena on the right side of the drain.
 
-#include <blake3pp/detail/io_driver.hpp>
+#include <blake3pp/detail/drivers/io_driver.hpp>
 
 #include <cassert>
 #include <cstddef>
@@ -80,11 +80,7 @@ struct io_driver::impl {
 #endif
 
   impl(const io_driver_options& opts, unsigned max_inflight)
-      : ctx(io_impl::reader_context_options{
-                .async = opts.async,
-                .offload_submit = opts.offload_submit,
-                .ioring = opts.ioring},
-            max_inflight) {
+      : ctx(opts, max_inflight) {
     owed_sentinel.owed_next = owed_sentinel.owed_prev = &owed_sentinel;
   }
 

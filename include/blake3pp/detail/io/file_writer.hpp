@@ -1,18 +1,13 @@
 #pragma once
 
-// The write-side mirror of file_reader: sequential file output through the
-// fastest mechanism the platform allows, decided at runtime:
-//
-//   Linux:  io_uring + O_DIRECT (async, page-cache-bypassing) with graceful
-//           per-feature fallback (no O_DIRECT -> buffered io_uring;
-//           no io_uring -> synchronous pwrite)
-//   Windows: IOCP + FILE_FLAG_NO_BUFFERING, preallocation via
-//           SetEndOfFile (NTFS still zero-fills to the valid data length;
-//           waiving that needs a privilege and exposes stale blocks)
-//   macOS:  GCD (libdispatch pool) + F_NOCACHE, preallocation via
-//           F_PREALLOCATE + ftruncate
-//   POSIX:  synchronous pwrite
-//   other:  buffered stdio
+// The write-side mirror of file_reader: sequential file output through
+// the fastest backend the platform allows, decided at runtime. The
+// backends are the reader's (src/io/native.hpp), writing through the
+// same cache bypass and degrading the same way, and backend() names the
+// engine engaged. Preallocation is per platform: SetEndOfFile on Windows
+// (NTFS still zero-fills to the valid data length; waiving that needs a
+// privilege and exposes stale blocks), F_PREALLOCATE and ftruncate on
+// macOS.
 //
 // The model inverts the reader's. acquire() hands out one of queue_depth
 // fixed-size buffers, allocated once at construction and the only
@@ -21,10 +16,12 @@
 // next buffer while the device drains this one. acquire() blocking on a
 // still-in-flight slot is the backpressure.
 //
-// SUBMIT ACCEPTS, FINISH LANDS. submit() never writes: it hands the
-// bytes to the I/O context and returns, and they reach the file inside a
-// later poll() -- during another acquire(), or during finish(). So a
-// write error NEVER comes out of submit(). It surfaces from the next
+// SUBMIT ACCEPTS, FINISH LANDS. submit() hands the bytes to the I/O
+// context, flushes them to it and returns without waiting. The transfer
+// may start at once, on the kernel or on an I/O thread, but its
+// completion is reported only inside a later poll(), during another
+// acquire() or during finish(). So a write error never comes out of
+// submit(). It surfaces from the next
 // acquire() or from finish(), whichever the caller reaches first, and
 // the first error is held until one of them reports it, so nothing a
 // submit accepted is dropped silently. finish() lands everything
@@ -39,13 +36,14 @@
 // hands out may be filled by many.
 
 #include <cstddef>
-#include <string_view>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <span>
+#include <string_view>
 
-#include <blake3pp/detail/io_geometry.hpp>
+#include <blake3pp/detail/drivers/driver.hpp>
+#include <blake3pp/detail/plan/io_geometry.hpp>
 
 namespace blake3pp::detail {
 
@@ -55,15 +53,7 @@ struct file_writer_options {
   std::size_t buffer_bytes = default_write_window_bytes;
   unsigned queue_depth = default_write_queue_depth;  // clamped to [2, max]
   bool direct_io = true;     // try O_DIRECT; silently degrade if refused
-  bool async = true;         // try io_uring; silently degrade if refused
-  // Issue each write on the kernel's worker threads (io_uring: IOSQE_ASYNC)
-  // rather than inline in the submit call, the reader's offload_submit for
-  // the producer side; see src/io/linux/io_uring.hpp.
-  bool offload_submit = true;
-  // Windows: prefer the I/O ring (Windows 11) over the completion port
-  // where the machine has one; off selects the port. The engaged rung is
-  // in backend().
-  bool ioring = true;
+  io_engine_options engine{};  // the engine to try; the rung is backend()
   // Preallocate this many bytes at construction when the total is known.
   // This matters enormously for async direct I/O: writes that EXTEND the
   // file serialize on the inode lock (each waits out journal + allocation),

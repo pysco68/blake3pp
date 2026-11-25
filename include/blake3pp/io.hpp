@@ -23,8 +23,9 @@
 /// Reads still overlap hashing here (the reader is asynchronous); what is
 /// sequential is the compute. The scheduler-taking overloads, which fan
 /// each window out over cores, and update_stream() for pipes and standard
-/// input live in parallel_io.hpp, the one public header that needs
-/// stdexec/beman/std::execution.
+/// input live in parallel_io.hpp, which, like parallel.hpp and
+/// async_io.hpp, needs an execution provider (stdexec, beman or
+/// std::execution).
 ///
 /// std::filesystem::path is the path currency throughout (string literals
 /// and std::string convert implicitly). Each entry point follows the
@@ -47,9 +48,9 @@
 #include <utility>
 
 #include <blake3pp/core.hpp>
-#include <blake3pp/detail/file_writer.hpp>
-#include <blake3pp/detail/io_geometry.hpp>
-#include <blake3pp/detail/pipeline_plan.hpp>
+#include <blake3pp/detail/io/file_writer.hpp>
+#include <blake3pp/detail/plan/io_geometry.hpp>
+#include <blake3pp/detail/plan/pipeline_plan.hpp>
 
 namespace blake3pp {
 
@@ -69,15 +70,22 @@ struct file_io_options {
   /// The forms that take a scheduler allocate more. The depth is what the
   /// device sees; the window objects behind it are what the hash pool draws
   /// work from while the device serves the next reads, and on a fast device
-  /// they are worth more than the depth is. Their number follows the
-  /// machine's thread count (detail::read_plan_budget_bytes), and
-  /// docs/pipeline.md carries the measurement.
+  /// they are worth more than the depth is. Their arena follows the
+  /// machine's thread count, not the scheduler's: one window per four
+  /// threads, held between 128 MiB and 2 GiB of windows
+  /// (detail::read_plan_budget_bytes), and at most 256 windows or as many
+  /// as the file has. A pool narrower than the machine gets the same
+  /// arena. A smaller window_bytes shrinks the arena only while the thread
+  /// count puts it above the 128 MiB floor; at the floor it buys more,
+  /// smaller windows within the same 128 MiB. docs/pipeline.md carries the
+  /// measurement.
   unsigned queue_depth = detail::default_queue_depth;
   /// Bypass the page cache where the platform supports it; degrades to
   /// buffered reads where it does not. A file below 512 KiB
   /// (detail::min_pipeline_bytes) is read through the page cache either
   /// way: it runs without the pipeline, and buffered is the faster read
-  /// there by 5-10%.
+  /// there, by 5-10% on a four-drive PCIe 5 stripe (the figures are at
+  /// detail::min_pipeline_bytes).
   bool direct_io = true;
   /// Issue each read on the kernel's I/O worker threads instead of inline
   /// in the submitting thread (Linux: io_uring's IOSQE_ASYNC). Issuing a
@@ -398,12 +406,12 @@ struct file_io_probe {
 /// a path; probe_file_io() is for what does.
 ///
 /// The enumerators, their two name spellings and the preference order
-/// come from detail/io_engine.def, which documents each entry. Its line
+/// come from detail/io/io_engine.def, which documents each entry. Its line
 /// order is the ABI order and is append-only.
 enum class io_engine : std::uint8_t {
 #define BLAKE3PP_IO_ENGINE(enumerator, read_name, write_name, rank, async) \
   enumerator,
-#include <blake3pp/detail/io_engine.def>
+#include <blake3pp/detail/io/io_engine.def>
 #undef BLAKE3PP_IO_ENGINE
 };
 
@@ -588,9 +596,7 @@ write_report write_sequential(const std::filesystem::path& path,
                                          ? opts.queue_depth
                                          : sequential_write_queue_depth,
                       .direct_io = opts.direct_io,
-                      .async = opts.async,
-                      .offload_submit = opts.offload_submit,
-                      .ioring = opts.ioring,
+                      .engine = detail::engine_of(opts),
                       .preallocate_bytes = preallocate,
                       .waive_zero_fill = opts.waive_zero_fill});
   std::uint64_t done = 0;
@@ -645,6 +651,7 @@ template <class Fill>
   requires std::invocable<Fill&, std::span<std::byte>, std::uint64_t>
 write_report write_file(const std::filesystem::path& path, std::uint64_t size,
                         Fill&& fill, const file_write_options& opts = {}) {
+  detail::require_file_bytes(size);
   return detail::write_sequential(
       path, size,
       [&](const detail::file_writer::buffer& b, std::uint64_t off) {

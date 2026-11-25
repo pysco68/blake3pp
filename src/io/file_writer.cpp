@@ -4,7 +4,7 @@
 // io/native.hpp decides which context it is instantiated with
 // here.
 
-#include <blake3pp/detail/file_writer.hpp>
+#include <blake3pp/detail/io/file_writer.hpp>
 
 #include <cstddef>
 #include <cstdint>

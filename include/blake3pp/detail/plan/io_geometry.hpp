@@ -48,44 +48,22 @@ inline constexpr std::size_t min_window_bytes = 64 * 1024;
 // ordinary allocation.
 //
 // A striped volume reads a larger window faster at this depth. That gain
-// is the device's: default_queue_depth below carries the no-hashing
-// control arm that shows it, and read_plan_budget_bytes carries what a
-// larger window would cost in resident arena.
+// is the device's, and a larger window costs resident arena
+// (read_plan_budget_bytes); docs/pipeline.md, "Admission, and the two
+// bounds", has both measurements.
 inline constexpr std::size_t default_window_bytes = 8 * 1024 * 1024;
 
 // The windows every read entry point keeps in flight by default.
 //
-// Read throughput tracks the bytes in flight -- depth times window --
-// more closely than either axis on its own. Measured on a four-drive
-// PCIe 5 stripe (AMD EPYC 8124P, md raid0 over four NVMe, xfs, Linux
-// 7.0, 32 GiB file, best of 2 per cell): cells of equal product agree
-// within 0.8 GiB/s at 512 MiB in flight and within 1.0 at 1 GiB, but
-// only there -- the spread is 2.4 at 128 MiB and 3.6 at 256 MiB, so
-// the axes are redundant at the top of the surface and not across it.
-// Neither single-axis step from the 8 MiB x 4 default is worth taking:
-// 8 MiB x 16 reads 36.8 GiB/s and 64 MiB x 4 reads 37.2 against 37.4
-// for the default, while 8 MiB x 32 reads 40.8, +9.1%, on the same row.
-// The best cell is 64 MiB x 16 at 1 GiB in flight; past 2 GiB the
-// figure is flat to worse and the raw device rate declines. On a single
-// 9 GiB/s local NVMe (GCP z3-highmem-22) the 8-64 MiB x 4-32 grid lands
-// within 9.02-9.04 GiB/s in fifteen of sixteen cells, the sixteenth 8.88
-// at 64 MiB x qd 32, so geometry buys nothing there.
-//
-// What a smaller window costs on the stripe is the device's, and the
-// no-hashing control arm shows it. Reading 64 GiB cold through O_DIRECT
-// with no hash anywhere in the run, the device alone delivers
-// 36.5-38.0 GiB/s at an 8 MiB window and depth 4 and 46.4-46.7 at a
-// 64 MiB window and the same depth -- 32 MiB against 256 MiB
-// outstanding. The pipeline over it reads 38.0-39.3 and 45.1-45.9, which
-// is 102-106% and 97-99% of those controls, with the driver thread busy
-// 2-7% of its own time at either size. So the window is worth 25% to the
-// DEVICE at a depth of four, and a larger default window would recover
-// nothing of the pipeline's.
-//
-// Four is therefore a starting point: a device that gains nothing from
-// depth settles there, and 32 MiB in flight is an arena any machine can
-// spare. Where depth does pay, it pays an order of magnitude further out,
-// and a caller that knows its device states its own figure.
+// Read throughput tracks the bytes in flight, depth times window, more
+// closely than either axis alone. Four is a starting point: a device
+// that gains nothing from depth settles there, and 32 MiB in flight at
+// the default window is an arena any machine can spare. Where depth
+// pays, it pays an order of magnitude further out, and a caller that
+// knows its device states its own figure. What a larger window buys a
+// striped volume at this depth is the device's gain, not the pipeline's;
+// the measurements, with the no-hashing control that separates the two,
+// are in docs/pipeline.md, "Admission, and the two bounds".
 inline constexpr unsigned default_queue_depth = 4;
 
 // The window the reader actually uses for a requested size: a power of
@@ -130,82 +108,32 @@ inline constexpr unsigned default_stream_windows = 4;
 // the queue, so the cost of a budget is the budget: a 1 GiB arena is a
 // gigabyte of pages, not a gigabyte of address space.
 //
-// What it buys is the pool being fed. The windows beyond the reads are
+// What it buys is the pool being fed: the windows beyond the reads are
 // the work the hash side has in hand while the device serves the next
-// ones, and on a fast device they are worth more than the depth is.
-// Measured on the four-drive PCIe 5 stripe (AMD EPYC 8124P, md raid0
-// over four NVMe, xfs, Linux 7.0, 32 threads, 64 GiB file, the depth
-// held at four reads so the two axes are separate):
+// ones. The return flattens at a window count, not at a number of
+// bytes, and the count follows the pool, since a narrower pool
+// saturates on fewer windows. Hence one window per threads_per_window
+// hardware threads, floored at default_window_budget_bytes and capped
+// at max_window_budget_bytes. The floor and the count are both there
+// because a larger window is more work and needs fewer of them; the
+// larger of the two wins. The write side resolves its depth the same
+// way (resolve_write_queue_depth), for the same reason: the parallelism
+// to keep fed is the machine's, not the device's.
 //
-//   window   arena             GiB/s   pool busy
-//   64 MiB   256 MiB (4 win)    37.0     64%
-//   64 MiB   384 MiB (6 win)    41.5     76%
-//   64 MiB   512 MiB (8 win)    45.9     86%
-//   64 MiB     1 GiB (16 win)   45.6     85%
-//   64 MiB     2 GiB (32 win)   44.4     85%
-//    8 MiB    32 MiB (4 win)    30.2     53%
-//    8 MiB    64 MiB (8 win)    37.6     71%
-//    8 MiB   128 MiB (16 win)   38.9     75%
-//    8 MiB   256 MiB (32 win)   39.3     75%
-//    8 MiB     1 GiB (128 win)  38.9     76%
-//    8 MiB     2 GiB (256 win)  38.5     74%
-//
-// So the return flattens at a WINDOW COUNT and not at a number of
-// bytes: eight windows at 64 MiB and sixteen at 8 MiB, past which the
-// figure is flat and then declines. A byte budget alone gets that wrong
-// in one direction: divided by a large window it buys too few windows,
-// and 128 MiB at a 64 MiB window buys four, 19% below eight.
-//
-// The pool-busy column is the mechanism, and narrowing the pool is what
-// shows it. The same 8 MiB row on half the machine:
-//
-//   threads   arena              GiB/s   pool busy
-//        32    32 MiB (4 win)     30.2     54%
-//        32    64 MiB (8 win)     37.8     71%
-//        32   128 MiB (16 win)    38.9     75%
-//        32   256 MiB (32 win)    39.5     76%
-//        16    32 MiB (4 win)     31.0     88%
-//        16    64 MiB (8 win)     36.1     98%
-//        16   128 MiB (16 win)    35.0     99%
-//        16   256 MiB (32 win)    34.6     99%
-//
-// Sixteen threads are nearly saturated on four windows, are saturated on
-// eight and cannot use more. Thirty-two stand at 54% on four and keep
-// gaining to sixteen. The arena's job is to keep the consumer fed, so
-// its size is the consumer's question.
-//
-// (The 16-thread arms are the noisiest here: the two passes of the
-// eight-window cell read 34.6 and 37.5. The flatness above eight windows
-// survives that, the exact plateau figure does not.)
-//
-// Hence: one window per threads_per_window hardware threads, which keeps
-// a laptop from spending a server's arena, floored at 128 MiB
-// (default_window_budget_bytes). Together they land on the measured knee
-// at both window sizes -- eight windows at 64 MiB, sixteen at 8 MiB --
-// and on four threads they give the plan the floor alone gives, at any
-// window size.
-// The write side resolves its depth the same way
-// (resolve_write_queue_depth), and for the same reason: the parallelism
-// that has to be kept fed is the machine's, not the device's.
-//
-// Windows per thread is not itself constant -- a larger window is more
-// work, so fewer of them are needed -- which is why the floor and the
-// count are both there and the larger wins. Above the 32 threads
-// measured here the count is an extrapolation, and
-// max_window_budget_bytes is what bounds it.
-//
-// A device that is already saturated gains nothing from any of this. On
-// the single 9 GiB/s NVMe above the whole geometry grid is one number, so
-// there the arena is memory spent for no return.
+// The knee was measured on a 32-thread machine over a four-drive PCIe 5
+// stripe at 8 and 64 MiB windows; above 32 threads the count is an
+// extrapolation, which the cap bounds. A device that is already
+// saturated gains nothing from any of this. Measurements:
+// docs/pipeline.md, "Admission, and the two bounds".
 inline constexpr unsigned threads_per_window = 4;
-// The floor, and what a caller with no thread count to offer gets. At
-// the default 8 MiB window it is sixteen windows, the count the stripe's
-// own 8 MiB row flattens at.
+// The floor, and what a caller with no thread count to offer gets:
+// sixteen windows at the default 8 MiB window, the count the measured
+// 8 MiB row flattens at.
 inline constexpr std::size_t default_window_budget_bytes =
     std::size_t{128} << 20;
-// The ceiling. Past two gigabytes the stripe's read figure declines and
-// its raw device rate with it, so a wide machine asking for a wide
-// window is not given an arena nothing was measured to use.
+// The ceiling. Past two gigabytes the measured stripe's read figure
+// declines and its raw device rate with it, so a wide machine asking for
+// a wide window is not given an arena nothing was measured to use.
 inline constexpr std::size_t max_window_budget_bytes = std::size_t{2} << 30;
 
 // The window budget a read plan is given: one window per

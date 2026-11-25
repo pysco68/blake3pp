@@ -29,7 +29,7 @@
 //     degraded to next, so the chain from rung N down is the set the
 //     kernel grants, and rung N is the best engine.
 //   * The enumerators, their two spellings, the preference ranks and
-//     the async column come from include/blake3pp/detail/io_engine.def,
+//     the async column come from include/blake3pp/detail/io/io_engine.def,
 //     the list the public enum is generated from. The ranks are what
 //     the chain is checked against below, at compile time.
 //
@@ -71,7 +71,7 @@ struct engine_row {
 constexpr engine_row engine_table[] = {
 #define BLAKE3PP_IO_ENGINE(enumerator, read_name, write_name, rank, async) \
   {io_engine::enumerator, read_name, write_name, rank, (async) != 0},
-#include <blake3pp/detail/io_engine.def>
+#include <blake3pp/detail/io/io_engine.def>
 #undef BLAKE3PP_IO_ENGINE
 };
 
@@ -111,8 +111,8 @@ namespace rung = detail::io_impl;
 
 // How many rungs the native context's chain has, and the engines along
 // it. The recursion ends at the floor, whose `rung_below` is void: a
-// synchronous rung served from a context's own deferred_ list, declared
-// in ladder.hpp because there is no object to ask.
+// synchronous rung served by the context's deferred pump, declared in
+// ladder.hpp because there is no object to ask.
 template <class R>
 consteval std::size_t rung_depth() {
   if constexpr (std::is_void_v<typename R::rung_below>) {
@@ -142,9 +142,8 @@ constexpr std::array<io_engine, rung_depth<rung::native_io_context>()>
       return out;
     }();
 
-// The invariants, as static_asserts. This file used to assert them at
-// runtime, and -DNDEBUG is in every lane of the real build, so those
-// never executed anywhere.
+// The invariants, as static_asserts: -DNDEBUG is in every lane of the
+// real build, so a runtime assert here would never execute.
 
 // A ladder descends: each rung defers to one the table ranks below it.
 // That is what makes the chain from the engaged rung down equal to the
@@ -163,10 +162,7 @@ static_assert(ladder_descends(),
               "each rung must defer to one the .def ranks below it");
 
 // Nothing hangs below a synchronous rung, so a refusal anywhere on the
-// ladder lands on a rung that does the transfer on the calling thread.
-// The old file meant this when it returned `floor_engine` as the
-// "async was refused" answer, where it held only by accident of the
-// ranks.
+// ladder lands on a rung the deferred pump serves.
 consteval bool sync_rungs_are_final() {
   bool seen_sync = false;
   for (const io_engine e : ladder) {
@@ -202,9 +198,7 @@ rung::rung_verdict probe_engaged_rung() noexcept {
     // Windows would not create, an eventfd there was no descriptor
     // for. The synchronous rung needs nothing, so that is the answer,
     // and it is not settled -- a resource failure, and the next caller
-    // may get the engine. This clause used to cache it, which reported
-    // that a machine had no completion port because one CreateEvent
-    // failed.
+    // may get the engine.
     return {ladder.back(), false};
   }
 }

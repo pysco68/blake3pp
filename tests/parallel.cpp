@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <random>
 #include <span>
 #include <string>
 #include <string_view>
@@ -11,9 +12,10 @@
 #include <vector>
 
 #include <blake3pp/core.hpp>
-#include <blake3pp/detail/ex_compat.hpp>
+#include <blake3pp/detail/exec/ex_compat.hpp>
 #include <blake3pp/dispatch.hpp>
 #include <blake3pp/parallel.hpp>
+#include "spec_input.hpp"
 #include "execution/bulk_chunk.hpp"
 #include "kernel/kernel.hpp"  // max_simd_degree, for the static_assert below
 #include <blake3pp/trace.hpp>
@@ -36,10 +38,16 @@ static_assert(blake3pp::detail::min_part_chunks >= blake3pp::kern::max_simd_degr
               "a part shorter than the kernel's batch would leave a window's "
               "lane slots partly unwritten");
 
-std::vector<std::byte> make_input(std::size_t len) {
+using b3test::make_input;
+
+// Seeded bytes, for the split cases below: the seed names the message, so
+// a failure reproduces.
+std::vector<std::byte> pattern(std::size_t len, std::uint32_t seed) {
   std::vector<std::byte> v(len);
-  for (std::size_t i = 0; i < len; ++i) {
-    v[i] = static_cast<std::byte>(i % 251);
+  std::uint32_t x = seed;
+  for (auto& b : v) {
+    x = x * 1'664'525u + 1'013'904'223u;
+    b = static_cast<std::byte>(x >> 24);
   }
   return v;
 }
@@ -47,26 +55,80 @@ std::vector<std::byte> make_input(std::size_t len) {
 TEST_SUITE("parallel") {
 
 // The parallel decomposition must be invisible: identical digests to the
-// sequential path at every size class (below the parallel threshold, right
-// at partition boundaries, and deep multi-level trees).
-TEST_CASE("parallel hash matches sequential at every size class") {
+// sequential path at every size class -- below the parallel threshold, at
+// the pipeline's and a window's boundaries, at the part-table's, and deep
+// multi-level trees. Every row checks the plain one-shot; the rows cheap
+// enough to repeat also check the keyed and derive_key ones and the stack
+// budgets, which change the split and must change nothing else. The plain
+// digest is computed once per row.
+TEST_CASE("the multi-core one-shots match the sequential ones at every size class") {
   auto sched = blake3pp::get_parallel_scheduler();
-
+  const std::size_t win = blake3pp::detail::memory_window_bytes(8u << 20);
+  const std::size_t part =
+      blake3pp::chunk_size * blake3pp::detail::min_part_chunks;
+  const std::size_t pipeline = blake3pp::detail::min_pipeline_bytes;
+  constexpr std::size_t mib = std::size_t{1024} * 1024;
+  struct row {
+    std::size_t len;
+    bool every_form;
+  };
   // 16 MiB and 16 MiB + 1 fill 1023 and 1024 parts of 16 KiB, 16 MiB +
-  // 1025 is the first input split into 32 KiB parts, and 32 MiB + 1023
-  // fills all 1024 again at that size.
-  for (const std::size_t len :
-       {std::size_t{0}, std::size_t{1}, std::size_t{1024}, std::size_t{1025},
-        std::size_t{31 * 1024}, std::size_t{32 * 1024},
-        std::size_t{32 * 1024 + 1}, std::size_t{1024 * 1024},
-        std::size_t{(4 * 1024 + 3) * 1024 + 17},
-        std::size_t{16 * 1024 * 1024}, std::size_t{16 * 1024 * 1024 + 1},
-        std::size_t{16 * 1024 * 1024 + 1025},
-        std::size_t{32 * 1024 * 1024 + 1023}}) {
-    CAPTURE(len);
-    const auto input = make_input(len);
-    CHECK(blake3pp::hash(input, sched) == blake3pp::hash(input));
+  // 1025 is a full 16 MiB window of 1024 such parts and a 1025-byte tail,
+  // and 32 MiB + 1023 fills all 1024 parts at 32 KiB.
+  const row rows[] = {
+      {0, true},
+      {1, true},
+      {1024, true},
+      {1025, false},
+      {31 * 1024, false},
+      {32 * 1024, false},
+      {32 * 1024 + 1, true},
+      {part, true},
+      {pipeline - 1, true},
+      {pipeline, true},
+      {mib, false},
+      {(4 * 1024 + 3) * 1024 + 17, true},
+      {win - 1, true},
+      {win, true},
+      {win + 1, true},
+      {16 * mib, false},
+      {16 * mib + 1, false},
+      {16 * mib + 1025, false},
+      {3 * win + 4321, true},
+      {32 * mib + 1023, false},
+  };
+  std::size_t longest = 0;
+  for (const row& r : rows) {
+    longest = std::max(longest, r.len);
   }
+  const auto input = make_input(longest);
+  std::array<std::byte, blake3pp::key_size> key{};
+  for (std::size_t i = 0; i < key.size(); ++i) {
+    key[i] = static_cast<std::byte>(i * 7 + 1);
+  }
+  const std::span<const std::byte, blake3pp::key_size> key_span{key};
+
+  for (const row& r : rows) {
+    CAPTURE(r.len);
+    const std::span<const std::byte> in = std::span{input}.first(r.len);
+    const blake3pp::digest plain = blake3pp::hash(in);
+    CHECK(blake3pp::hash(in, sched) == plain);
+    if (!r.every_form) {
+      continue;
+    }
+    CHECK(blake3pp::keyed_hash(key_span, in, sched) ==
+          blake3pp::keyed_hash(key_span, in));
+    CHECK(blake3pp::derive_key("ctx", in, sched) ==
+          blake3pp::derive_key("ctx", in));
+    CHECK(blake3pp::hash<blake3pp::stack_budget{64}>(in, sched) == plain);
+    CHECK(blake3pp::hash<blake3pp::stack_budget{96}>(in, sched) == plain);
+    CHECK(blake3pp::hash<blake3pp::stack_budget{1024}>(in, sched) == plain);
+  }
+
+  // The key and the context matter.
+  const std::span<const std::byte> in = std::span{input}.first(mib);
+  CHECK(blake3pp::keyed_hash(key_span, in, sched) != blake3pp::hash(in));
+  CHECK(blake3pp::derive_key("ctx", in, sched) != blake3pp::hash(in));
 }
 
 TEST_CASE("parallel_hasher matches sequential across streaming patterns") {
@@ -200,44 +262,6 @@ TEST_CASE("parallel_hasher moves leave the source reset") {
   }
 }
 
-TEST_CASE("keyed mode propagates through every parallel quadrant") {
-  auto sched = blake3pp::get_parallel_scheduler();
-  std::array<std::byte, 32> key{};
-  for (std::size_t i = 0; i < key.size(); ++i) {
-    key[i] = static_cast<std::byte>(i * 7 + 1);
-  }
-  const std::span<const std::byte, 32> key_span{key};
-  const auto input = make_input(9 * 1024 * 1024 + 137);
-  const auto expected = blake3pp::keyed_hash(key_span, input);
-  CHECK(expected != blake3pp::hash(input));  // the key matters
-
-  // keyed one-shot, multi-core
-  CHECK(blake3pp::keyed_hash(key_span, input, sched) == expected);
-
-  // keyed incremental, multi-core
-  blake3pp::parallel_hasher ph{sched, key_span, {.window_bytes = 512 * 1024}};
-  ph.update(std::span{input}.first(1024 * 1024 + 3));
-  ph.update(std::span{input}.subspan(1024 * 1024 + 3));
-  CHECK(ph.finalize() == expected);
-}
-
-TEST_CASE("derive_key mode matches sequential through parallel_hasher") {
-  auto sched = blake3pp::get_parallel_scheduler();
-  const auto material = make_input(3 * 1024 * 1024 + 41);
-  constexpr std::string_view context = "blake3pp tests 2026-09 derive";
-
-  blake3pp::hasher seq = blake3pp::hasher::derive_key(context);
-  seq.update(material);
-
-  blake3pp::parallel_hasher ph{sched, context, {.window_bytes = 512 * 1024}};
-  ph.update(material);
-  CHECK(ph.finalize() == seq.finalize());
-  CHECK(ph.finalize() != blake3pp::hash(material));  // the context matters
-
-  // derive_key one-shot, multi-core
-  CHECK(blake3pp::derive_key(context, material, sched) == seq.finalize());
-}
-
 // core.hpp's one-shots come in span and string_view spellings; the
 // scheduler-taking pairs must accept the same arguments, and the
 // scheduler constraint must keep them out of the sequential overloads'
@@ -267,17 +291,10 @@ TEST_CASE("a stack budget changes the split, not the digest") {
   static_assert(blake3pp::default_stack_budget.parts() == 1024);
   static_assert(stack_budget{1024}.parts() == 32);
 
+  // The one-shot under budgets of 64, 96 and 1024 bytes is in the size-class
+  // matrix above; here the keyed and derive_key one-shots and the
+  // incremental hasher under one.
   auto sched = blake3pp::get_parallel_scheduler();
-  for (const std::size_t len :
-       {std::size_t{32 * 1024 + 1}, std::size_t{(4 * 1024 + 3) * 1024 + 17}}) {
-    CAPTURE(len);
-    const auto input = make_input(len);
-    const auto expected = blake3pp::hash(input);
-    CHECK(blake3pp::hash<stack_budget{64}>(input, sched) == expected);
-    CHECK(blake3pp::hash<stack_budget{96}>(input, sched) == expected);
-    CHECK(blake3pp::hash<stack_budget{1024}>(input, sched) == expected);
-  }
-
   const std::string text(2 * 1024 * 1024 + 9, 'q');
   const std::string_view sv{text};
   std::array<std::byte, 32> key{};
@@ -296,6 +313,124 @@ TEST_CASE("a stack budget changes the split, not the digest") {
   CHECK(ph.finalize() == blake3pp::hash(input));
 }
 
+
+TEST_CASE("hash_into agrees on every arch the build can reach") {
+  auto sched = blake3pp::get_parallel_scheduler();
+  const std::size_t win = blake3pp::detail::memory_window_bytes(8u << 20);
+  const auto bytes = pattern(2 * win + 777, 12);
+  const std::span<const std::byte> in{bytes};
+  for (const auto a : blake3pp::available_arches()) {
+    CAPTURE(blake3pp::to_string(a));
+    // The sequential reference for a named variant is a hasher built on
+    // it; core's hash() always takes the best available.
+    blake3pp::hasher ref(a);
+    ref.update(in);
+    CHECK(blake3pp::hash(in, sched, a) == ref.finalize());
+  }
+}
+
+// ------------------------------------------------------------------
+// parallel_hasher: the boundary is where this can go wrong.
+
+namespace {
+
+// Feeds `parts` to a parallel_hasher and to a plain one, and compares.
+// The plain hasher is the definition of correct here; every split of the
+// same bytes has to reach the same digest.
+template <class Sched>
+void check_split(Sched sched, std::span<const std::byte> msg,
+                 std::size_t window, const std::vector<std::size_t>& parts,
+                 int mode) {
+  std::array<std::byte, blake3pp::key_size> key{};
+  for (std::size_t i = 0; i < key.size(); ++i) {
+    key[i] = static_cast<std::byte>(i * 3 + 2);
+  }
+  blake3pp::parallel_hasher_options opts{};
+  opts.window_bytes = window;
+  blake3pp::parallel_hasher ph =
+      mode == 0 ? blake3pp::parallel_hasher{sched, opts}
+      : mode == 1
+          ? blake3pp::parallel_hasher{
+                sched, std::span<const std::byte, blake3pp::key_size>{key},
+                opts}
+          : blake3pp::parallel_hasher{sched, std::string_view{"ctx"}, opts};
+  blake3pp::hasher ref = mode == 0   ? blake3pp::hasher{}
+                         : mode == 1 ? blake3pp::hasher::keyed(key)
+                                     : blake3pp::hasher::derive_key("ctx");
+  std::size_t at = 0;
+  for (std::size_t n : parts) {
+    n = std::min(n, msg.size() - at);
+    const std::span<const std::byte> p = msg.subspan(at, n);
+    ph.update(p);
+    ref.update(p);
+    at += n;
+    CHECK(ph.count() == ref.count());
+  }
+  CHECK(ph.finalize() == ref.finalize());
+}
+
+}  // namespace
+
+// A message that ends exactly on a window boundary is the case that gets
+// this wrong: the final window would look like an ordinary interior one,
+// and a subtree pushed into the hasher must never contain the message's
+// last chunk. Every split below is fixed, so a failure names itself.
+TEST_CASE("parallel_hasher agrees across boundary-exact splits") {
+  auto sched = blake3pp::get_parallel_scheduler();
+  const auto msg = pattern(4 * 1024 * 1024 + 4096, 13);
+  for (const std::size_t w : {std::size_t{64 * 1024}, std::size_t{1024 * 1024}}) {
+    CAPTURE(w);
+    for (int mode = 0; mode < 3; ++mode) {
+      CAPTURE(mode);
+      const std::span<const std::byte> m{msg};
+      // Whole windows, delivered whole.
+      check_split(sched, m.first(w), w, {w}, mode);
+      check_split(sched, m.first(2 * w), w, {2 * w}, mode);
+      check_split(sched, m.first(3 * w), w, {3 * w}, mode);
+      // Whole windows, delivered one window at a time.
+      check_split(sched, m.first(3 * w), w, {w, w, w}, mode);
+      // Split exactly on a boundary, in two calls.
+      check_split(sched, m.first(3 * w), w, {2 * w, w}, mode);
+      // Split mid-window, so a call has to finish a part-built window.
+      check_split(sched, m.first(3 * w), w, {w / 2, w, w, w / 2}, mode);
+      check_split(sched, m.first(3 * w), w, {w + 1, w - 1, w}, mode);
+      check_split(sched, m.first(3 * w), w, {1, 3 * w - 1}, mode);
+      check_split(sched, m.first(3 * w), w, {3 * w - 1, 1}, mode);
+      // A tail past the last boundary.
+      check_split(sched, m.first(2 * w + 4096), w, {2 * w + 4096}, mode);
+      check_split(sched, m.first(2 * w + 4096), w, {w, w, 4096}, mode);
+    }
+  }
+}
+
+// The fixed splits above are the cases reasoning predicts; this is the
+// one that finds what it did not. Seeded, so a failure reproduces.
+TEST_CASE("parallel_hasher agrees over random split sequences") {
+  auto sched = blake3pp::get_parallel_scheduler();
+  constexpr std::size_t w = 1024 * 1024;
+#if defined(BLAKE3PP_TEST_REDUCED_CASES)
+  constexpr unsigned seeds = 4;
+  const auto msg = pattern(6 * w, 14);
+#else
+  constexpr unsigned seeds = 24;
+  const auto msg = pattern(20 * w, 14);
+#endif
+  for (unsigned seed = 1; seed <= seeds; ++seed) {
+    CAPTURE(seed);
+    std::mt19937 rng(seed);
+    // From one byte to three windows, so both the sub-window path and
+    // the multi-window one are hit, many times each.
+    std::uniform_int_distribution<std::size_t> pick(1, 3 * w);
+    std::vector<std::size_t> parts;
+    for (std::size_t at = 0; at < msg.size();) {
+      const std::size_t n = std::min(pick(rng), msg.size() - at);
+      parts.push_back(n);
+      at += n;
+    }
+    check_split(sched, std::span<const std::byte>{msg}, w, parts,
+                static_cast<int>(seed % 3));
+  }
+}
 
 // The XOF finalize family must produce the sequential hasher's stream
 // bit for bit, and stay non-destructive on the parallel side too.
@@ -412,12 +547,16 @@ TEST_CASE("parallel fill matches the sequential output stream") {
   CHECK(got == expected);
 }
 
-TEST_CASE("parallel hash is deterministic across runs") {
+// Repeated, because the pool's scheduling differs from run to run, and
+// held each time to the sequential digest, a path that shares no
+// scheduling with it.
+TEST_CASE("parallel hash agrees with the sequential one on every run") {
   auto sched = blake3pp::get_parallel_scheduler();
   const auto input = make_input(8 * 1024 * 1024 + 7);
-  const auto first = blake3pp::hash(input, sched);
-  for (int r = 0; r < 5; ++r) {
-    CHECK(blake3pp::hash(input, sched) == first);
+  const auto expected = blake3pp::hash(input);
+  for (int r = 0; r < 6; ++r) {
+    CAPTURE(r);
+    CHECK(blake3pp::hash(input, sched) == expected);
   }
 }
 
@@ -548,9 +687,12 @@ TEST_CASE("the window compress stage produces the window's chaining value") {
 
     hasher via_stage;
     detail::window_compress<default_stack_budget> w;
-    REQUIRE(w.prepare(ops, input.data(), window_chunks, 0,
-                      via_stage.key_words(), via_stage.mode_flags(), nullptr,
-                      0));
+    REQUIRE(w.prepare({.ops = ops,
+                       .data = input.data(),
+                       .chunk_counter = 0,
+                       .key = via_stage.key_words(),
+                       .flags = via_stage.mode_flags()},
+                      window_chunks));
     CHECK(w.n_parts > 1);
     CHECK(w.group == std::min<std::size_t>(detail::fold_group_parts,
                                            w.n_parts));
@@ -582,10 +724,13 @@ TEST_CASE("the traced compress stage computes the same chaining value") {
   trace_buffer buf(window_records, agent_records);
   detail::window_compress<default_stack_budget> plain;
   detail::window_compress<default_stack_budget> traced;
-  REQUIRE(plain.prepare(ops, input.data(), window_chunks, 0, h.key_words(),
-                        h.mode_flags(), nullptr, 0));
-  REQUIRE(traced.prepare(ops, input.data(), window_chunks, 0, h.key_words(),
-                         h.mode_flags(), &buf, 7));
+  const detail::compress_input in{.ops = ops,
+                                  .data = input.data(),
+                                  .chunk_counter = 0,
+                                  .key = h.key_words(),
+                                  .flags = h.mode_flags()};
+  REQUIRE(plain.prepare(in, window_chunks));
+  REQUIRE(traced.prepare(in, window_chunks, {.buf = &buf, .window = 7}));
 
   auto a = ex::sync_wait(detail::compress_on<false>(sched, plain));
   auto b = ex::sync_wait(detail::compress_on<true>(sched, traced));

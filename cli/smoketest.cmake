@@ -25,8 +25,9 @@ file(MAKE_DIRECTORY "${WORK}")
 # What a smoke test's tools may take of the machine. ctest runs these cases in
 # parallel and each tool defaults to a worker per core, so without a bound a
 # 32-core box runs 32 cases x 32 workers, and the cases spend minutes being
-# descheduled, which reads as a hang. Four exercises the parallel paths. The
-# cases that are about thread counts pass their own.
+# descheduled, which reads as a hang. Four exercises the parallel paths and
+# is the PROCESSORS the tests declare (cli/CMakeLists.txt). The cases that
+# are about thread counts pass their own.
 set(SMOKE_THREADS 4)
 
 # ERR_VAR names a variable to receive stderr, which is where --diag and
@@ -54,6 +55,38 @@ function(run_sum out_var result_var)
   set(${result_var} "${res}" PARENT_SCOPE)
   if(RS_ERR_VAR)
     set(${RS_ERR_VAR} "${err}" PARENT_SCOPE)
+  endif()
+endfunction()
+
+# A refusal, pinned: TOOL run with ARGS (and STDIN when given) must exit
+# with exactly WANT, say something matching EXPECT on stderr, and write
+# nothing to stdout. A crash, a timeout or a refusal for another reason
+# fails it, where "exited nonzero" would have passed. EXPECT names the
+# tool's own wording, not the OS's error strings, which differ between
+# platforms.
+function(expect_refused tool what want expect)
+  cmake_parse_arguments(ER "" "STDIN" "ARGS" ${ARGN})
+  set(args ${ER_ARGS})
+  if(NOT "--threads" IN_LIST args)
+    list(APPEND args --threads ${SMOKE_THREADS})
+  endif()
+  set(input_args "")
+  if(ER_STDIN)
+    set(input_args INPUT_FILE "${ER_STDIN}")
+  endif()
+  execute_process(
+    COMMAND ${EMULATOR} "${tool}" ${args}
+    WORKING_DIRECTORY "${WORK}"
+    ${input_args}
+    OUTPUT_VARIABLE out
+    ERROR_VARIABLE err
+    RESULT_VARIABLE res
+    TIMEOUT 60
+    ENCODING UTF-8)
+  if(NOT res STREQUAL "${want}" OR NOT err MATCHES "${expect}"
+     OR NOT out STREQUAL "")
+    message(FATAL_ERROR "${what}: exit '${res}', want ${want} and stderr "
+            "matching '${expect}'; stderr: ${err}; stdout: ${out}")
   endif()
 endfunction()
 
@@ -86,8 +119,16 @@ endmacro()
 
 if(CASE STREQUAL "version")
   run_sum(out res ARGS --version)
-  if(NOT res EQUAL 0 OR NOT out MATCHES "blake3ppsum")
+  if(NOT res EQUAL 0 OR NOT out MATCHES "^blake3ppsum \\(blake3pp ")
     message(FATAL_ERROR "--version failed (rc=${res}): ${out}")
+  endif()
+  # blake3ppgen reports the same build, under its own name.
+  run_gen(ARGS --version OUTPUT_VARIABLE gout RESULT_VARIABLE gres)
+  string(REGEX REPLACE "^[^\n]*\n" "" sum_rest "${out}")
+  string(REGEX REPLACE "^[^\n]*\n" "" gen_rest "${gout}")
+  if(NOT gres EQUAL 0 OR NOT gout MATCHES "^blake3ppgen \\(blake3pp "
+     OR NOT gen_rest STREQUAL sum_rest)
+    message(FATAL_ERROR "blake3ppgen --version (rc=${gres}): ${gout}")
   endif()
 
 elseif(CASE STREQUAL "empty_stdin")
@@ -342,7 +383,8 @@ elseif(CASE STREQUAL "check_batched")
 elseif(CASE STREQUAL "check_empty_list")
   # A list without one well-formed line verifies nothing and fails, as an
   # empty or comment-only list does in sha256sum -c; so does a list that
-  # cannot be read (a directory).
+  # cannot be read (a directory), which is reported as the read error it
+  # is and not as a list without lines. Windows refuses the open instead.
   file(WRITE "${WORK}/empty_list" "")
   file(WRITE "${WORK}/comment_list" "# only a comment\n\n# and another\n")
   foreach(list IN ITEMS empty_list comment_list)
@@ -356,10 +398,15 @@ elseif(CASE STREQUAL "check_empty_list")
     message(FATAL_ERROR "--check of a comment-only stdin did not fail (rc=${res}): ${err}")
   endif()
   file(MAKE_DIRECTORY "${WORK}/dir")
+  if(CMAKE_HOST_WIN32)
+    set(dir_error "dir: cannot open")
+  else()
+    set(dir_error "dir: read error")
+  endif()
   run_sum(out res ERR_VAR err ARGS --check dir)
-  if(NOT res EQUAL 1
-     OR NOT err MATCHES "read error|cannot open|no properly formatted checksum lines found")
-    message(FATAL_ERROR "--check of a directory did not fail (rc=${res}): ${err}")
+  if(NOT res EQUAL 1 OR NOT err MATCHES "${dir_error}"
+     OR err MATCHES "no properly formatted checksum lines found")
+    message(FATAL_ERROR "--check of a directory (rc=${res}): ${err}")
   endif()
 
 elseif(CASE STREQUAL "check_crlf")
@@ -497,6 +544,345 @@ elseif(CASE STREQUAL "check_counts")
     message(FATAL_ERROR "a missing list was not counted (rc=${res}): ${err}")
   endif()
 
+elseif(CASE STREQUAL "check_quiet")
+  # --quiet drops the OK lines, --status every verdict line and warning
+  # but not why a file could not be read, and --ignore-missing skips a
+  # file that does not exist, failing a list in which nothing verified;
+  # on the batched and the sequential path. Each needs --check.
+  string(REPEAT "0" 64 zeros)
+  file(WRITE "${WORK}/a" "a\n")
+  file(WRITE "${WORK}/b" "b\n")
+  run_sum(sums res ARGS a b)
+  file(WRITE "${WORK}/good" "${sums}")
+  file(WRITE "${WORK}/mixed" "${sums}${zeros}  b\n${zeros}  nofile\nnot a line\n")
+  file(WRITE "${WORK}/partial" "${sums}${zeros}  nofile\n")
+  file(WRITE "${WORK}/absent" "${zeros}  nofile\n${zeros}  gone\n")
+  file(WRITE "${WORK}/stray" "not a line\n${zeros}  nofile\n")
+  foreach(threads 4 1)
+    set(t --threads ${threads})
+    run_sum(out res ERR_VAR err ARGS ${t} --check --quiet good)
+    if(NOT res EQUAL 0 OR NOT out STREQUAL "")
+      message(FATAL_ERROR "--quiet, all OK (${t}): rc=${res}, stdout: ${out}")
+    endif()
+    run_sum(out res ERR_VAR err ARGS ${t} --check --status good)
+    if(NOT res EQUAL 0 OR NOT out STREQUAL "" OR NOT err STREQUAL "")
+      message(FATAL_ERROR "--status, all OK (${t}): rc=${res}: ${out} ${err}")
+    endif()
+    run_sum(out res ERR_VAR err ARGS ${t} --check --quiet mixed)
+    if(NOT res EQUAL 1 OR out MATCHES ": OK"
+       OR NOT out MATCHES "(^|\n)b: FAILED\r?\n"
+       OR NOT out MATCHES "(^|\n)nofile: FAILED open or read\r?\n"
+       OR NOT err MATCHES "WARNING: 1 computed checksum did NOT match")
+      message(FATAL_ERROR "--quiet, mixed (${t}): rc=${res}: ${out} ${err}")
+    endif()
+    run_sum(out res ERR_VAR err ARGS ${t} --check --status mixed)
+    if(NOT res EQUAL 1 OR NOT out STREQUAL "" OR NOT err MATCHES "nofile: "
+       OR err MATCHES "malformed|WARNING")
+      message(FATAL_ERROR "--status, mixed (${t}): rc=${res}: ${out} ${err}")
+    endif()
+    run_sum(out res ERR_VAR err ARGS ${t} --check --ignore-missing partial)
+    if(NOT res EQUAL 0 OR NOT out MATCHES "^a: OK\r?\nb: OK\r?\n$"
+       OR NOT err STREQUAL "")
+      message(FATAL_ERROR "--ignore-missing (${t}): rc=${res}: ${out} ${err}")
+    endif()
+    run_sum(out res ERR_VAR err ARGS ${t} --check --ignore-missing absent)
+    if(NOT res EQUAL 1 OR NOT out STREQUAL ""
+       OR NOT err MATCHES "absent: no file was verified")
+      message(FATAL_ERROR "--ignore-missing, nothing verified (${t}): "
+              "rc=${res}: ${out} ${err}")
+    endif()
+    # A malformed line and a missing file: --status drops the line's
+    # warning and keeps the list's error; nothing verified fails it.
+    run_sum(out res ERR_VAR err ARGS ${t} --check --status --ignore-missing stray)
+    if(NOT res EQUAL 1 OR NOT out STREQUAL "" OR err MATCHES "malformed"
+       OR NOT err MATCHES "stray: no file was verified")
+      message(FATAL_ERROR "--status --ignore-missing, malformed and missing "
+              "(${t}): rc=${res}: ${out} ${err}")
+    endif()
+  endforeach()
+  foreach(flag --quiet --status --ignore-missing)
+    expect_refused("${SUM}" "${flag} without --check" 2 "requires --check"
+      ARGS ${flag} a)
+  endforeach()
+
+elseif(CASE STREQUAL "digest_forms")
+  # --no-names prints the digest field of the named line, on the batched
+  # and the sequential path; --seek S --length L is bytes S to S+L-1 of
+  # the output, here across a 64-byte block boundary; --raw writes the
+  # bytes the hex spells. --raw takes one input, --seek stops at the end
+  # of BLAKE3's 2^64 - 1 bytes, and none of the three goes with --check.
+  file(WRITE "${WORK}/a" "a\n")
+  file(WRITE "${WORK}/b" "b\n")
+  foreach(threads 4 1)
+    run_sum(named r1 ARGS --threads ${threads} a b)
+    run_sum(bare r2 ARGS --threads ${threads} --no-names a b)
+    string(REGEX REPLACE "  [ab]\r?\n" "\n" stripped "${named}")
+    if(NOT r1 EQUAL 0 OR NOT r2 EQUAL 0 OR NOT bare STREQUAL stripped)
+      message(FATAL_ERROR "--no-names (--threads ${threads}): ${bare}")
+    endif()
+  endforeach()
+  run_sum(full r1 ARGS --no-names --length 200 a)
+  run_sum(slice r2 ARGS --no-names --seek 70 --length 100 a)
+  string(SUBSTRING "${full}" 140 200 want)
+  if(NOT r1 EQUAL 0 OR NOT r2 EQUAL 0 OR NOT slice MATCHES "^${want}\r?\n$")
+    message(FATAL_ERROR "--seek 70 --length 100 is not bytes 70-169: ${slice}")
+  endif()
+  execute_process(COMMAND ${EMULATOR} "${SUM}" --threads ${SMOKE_THREADS} --raw --length 100 a
+    WORKING_DIRECTORY "${WORK}" OUTPUT_FILE "${WORK}/raw" RESULT_VARIABLE r)
+  file(READ "${WORK}/raw" raw HEX)
+  string(SUBSTRING "${full}" 0 200 want)
+  if(NOT r EQUAL 0 OR NOT raw STREQUAL want)
+    message(FATAL_ERROR "--raw is not the hex's bytes (exit ${r}): ${raw}")
+  endif()
+  expect_refused("${SUM}" "--raw with two inputs" 2 "--raw takes one input"
+    ARGS --raw a b)
+  run_sum(last r3 ARGS --no-names --seek 18446744073709551614 --length 1 a)
+  if(NOT r3 EQUAL 0 OR NOT last MATCHES "^[0-9a-f][0-9a-f]\r?\n$")
+    message(FATAL_ERROR "--seek 2^64-2 --length 1, the output's last byte "
+            "(exit ${r3}): ${last}")
+  endif()
+  expect_refused("${SUM}" "--seek past the output's end" 2
+    "runs past the end of BLAKE3's output"
+    ARGS --seek 18446744073709551615 --length 2 a)
+  foreach(flag --raw --no-names "--seek;1")
+    expect_refused("${SUM}" "${flag} with --check" 2
+      "(--check excludes --|excludes --check)" ARGS ${flag} --check a)
+  endforeach()
+
+elseif(CASE STREQUAL "file_lists")
+  # --files-from and --files0-from hash the names a list holds as FILE
+  # operands are; --zero ends each output line with a NUL and leaves the
+  # name unescaped, and --check --zero reads such a list back. Names with
+  # a tab, a backslash or a newline are left out on Windows, which does
+  # not allow them.
+  set(names "a b" "x#y" "ü")
+  if(NOT CMAKE_HOST_WIN32)
+    list(APPEND names "t\tb" "bs\\x" "nl\nx")
+  endif()
+  foreach(n IN LISTS names)
+    file(WRITE "${WORK}/${n}" "${n}\n")
+  endforeach()
+  # A newline list cannot hold a name with a newline. Its lines end in
+  # CRLF and a blank line follows the first, which the list drops and
+  # skips. file(WRITE) on Windows writes every "\n" as CRLF already, so
+  # the endings are set by NEWLINE_STYLE, which writes the same bytes on
+  # every platform.
+  set(plain ${names})
+  list(FILTER plain EXCLUDE REGEX "\n")
+  run_sum(want r ARGS ${plain})
+  list(GET plain 0 first)
+  list(SUBLIST plain 1 -1 rest)
+  list(JOIN rest "\n" rest)
+  file(CONFIGURE OUTPUT "${WORK}/list" CONTENT "${first}\n\n${rest}\n" @ONLY
+       NEWLINE_STYLE CRLF)
+  run_sum(out r1 ARGS --files-from list)
+  run_sum(piped r2 ARGS --files-from - STDIN "${WORK}/list")
+  if(NOT r EQUAL 0 OR NOT r1 EQUAL 0 OR NOT r2 EQUAL 0
+     OR NOT out STREQUAL want OR NOT piped STREQUAL want)
+    message(FATAL_ERROR "--files-from (exit ${r1}, ${r2}): ${out} | ${piped}")
+  endif()
+
+  # --zero: each name's digest, two spaces, the name as it is, a NUL.
+  execute_process(COMMAND ${EMULATOR} "${SUM}" --threads ${SMOKE_THREADS}
+      --zero ${names}
+    WORKING_DIRECTORY "${WORK}" OUTPUT_FILE "${WORK}/zlist" RESULT_VARIABLE r)
+  run_sum(lines r2 ARGS --no-names ${names})
+  string(REGEX MATCHALL "[0-9a-f]+" digests "${lines}")
+  list(LENGTH names count)
+  math(EXPR last "${count} - 1")
+  set(want_hex "")
+  foreach(i RANGE ${last})
+    list(GET digests ${i} d)
+    list(GET names ${i} n)
+    file(WRITE "${WORK}/record" "${d}  ${n}")
+    file(READ "${WORK}/record" h HEX)
+    string(APPEND want_hex "${h}00")
+  endforeach()
+  file(READ "${WORK}/zlist" got HEX)
+  if(NOT r EQUAL 0 OR NOT got STREQUAL want_hex)
+    message(FATAL_ERROR "--zero output (exit ${r}): ${got}, want ${want_hex}")
+  endif()
+  execute_process(COMMAND ${EMULATOR} "${SUM}" --threads ${SMOKE_THREADS}
+      --check --zero zlist
+    WORKING_DIRECTORY "${WORK}" OUTPUT_FILE "${WORK}/verdicts"
+    RESULT_VARIABLE r)
+  file(READ "${WORK}/verdicts" v HEX)
+  string(REGEX MATCHALL "3a204f4b00" oks "${v}")
+  list(LENGTH oks n_ok)
+  if(NOT r EQUAL 0 OR NOT n_ok EQUAL count)
+    message(FATAL_ERROR "--check --zero: exit ${r}, ${n_ok} of ${count} OK")
+  endif()
+
+  # --files0-from takes every name, and an empty record is an error for
+  # that entry.
+  if(PYTHON)
+    execute_process(COMMAND "${PYTHON}" -c
+      "import sys; n = sys.argv[2:]; open(sys.argv[1], 'wb').write(b''.join(x.encode() + b'\\0' for x in n[:1] + [''] + n[1:]))"
+      "${WORK}/list0" ${names} RESULT_VARIABLE pr)
+    run_sum(want_all r1 ARGS ${names})
+    run_sum(out r ERR_VAR err ARGS --files0-from list0)
+    if(NOT pr EQUAL 0 OR NOT r EQUAL 1 OR NOT out STREQUAL want_all
+       OR NOT err MATCHES "list0:2: empty file name")
+      message(FATAL_ERROR "--files0-from (exit ${r}): ${out} ${err}")
+    endif()
+  else()
+    message(STATUS "--files0-from skipped: no Python to write the list")
+  endif()
+
+  # "-" in a list read from standard input is an error for that entry.
+  file(WRITE "${WORK}/dash" "-\nx#y\n")
+  run_sum(out r ERR_VAR err ARGS --files-from - STDIN "${WORK}/dash")
+  if(NOT r EQUAL 1 OR NOT out MATCHES "^[0-9a-f]+  x#y\r?\n$"
+     OR NOT err MATCHES "-:1: '-' cannot be read: standard input holds the list")
+    message(FATAL_ERROR "'-' in a list on stdin (exit ${r}): ${out} ${err}")
+  endif()
+  # The key on standard input goes with a list from a file; a "-" entry
+  # of that list is then an error for that entry alone.
+  file(WRITE "${WORK}/hexkey"
+    "3031323334353637383961626364656630313233343536373839616263646566")
+  run_sum(keyed r1 ARGS --keyed hexkey ${plain})
+  run_sum(out r2 ARGS --keyed - --files-from list STDIN "${WORK}/hexkey")
+  if(NOT r1 EQUAL 0 OR NOT r2 EQUAL 0 OR NOT out STREQUAL keyed)
+    message(FATAL_ERROR "--keyed - with --files-from (exit ${r2}): ${out}")
+  endif()
+  run_sum(out r ERR_VAR err ARGS --keyed - --files-from dash STDIN "${WORK}/hexkey")
+  if(NOT r EQUAL 1 OR NOT out MATCHES "^[0-9a-f]+  x#y\r?\n$"
+     OR NOT err MATCHES "dash:1: '-' cannot be read: standard input holds the key")
+    message(FATAL_ERROR "'-' in a keyed list (exit ${r}): ${out} ${err}")
+  endif()
+  expect_refused("${SUM}" "--files-from with a FILE operand" 2
+    "take no FILE operands" ARGS --files-from list "x#y")
+  expect_refused("${SUM}" "a --files-from list that is not there" 2
+    "nolist: cannot open" ARGS --files-from nolist)
+  # A directory opens but does not read: the list fails the run, and is
+  # not taken as ended. Windows refuses the open instead.
+  if(NOT CMAKE_HOST_WIN32)
+    file(MAKE_DIRECTORY "${WORK}/listdir")
+    run_sum(out r ERR_VAR err ARGS --files-from listdir)
+    if(NOT r EQUAL 1 OR NOT out STREQUAL "" OR NOT err MATCHES "listdir: read error")
+      message(FATAL_ERROR "--files-from of a directory (exit ${r}): ${out} ${err}")
+    endif()
+  endif()
+  expect_refused("${SUM}" "--files-from with --check" 2 "excludes"
+    ARGS --files-from list --check)
+
+elseif(CASE STREQUAL "verbose_settings")
+  # -v reports on stderr the kernel and the threads, then for one input
+  # its path, read rung and plan, for a stream its geometry, and for
+  # several the context their batches shared; stdout is what it is
+  # without -v. The rung's name is the platform's and may carry a reason
+  # in brackets, so the line is matched from the geometry that follows.
+  set(chunk "0123456789abcdef")
+  string(REPEAT "${chunk}" 65536 mib)
+  file(WRITE "${WORK}/big" "${mib}${mib}")
+  file(WRITE "${WORK}/a" "a\n")
+  run_sum(quiet r0 ARGS big)
+  foreach(threads 4 1)
+    if(threads EQUAL 4)
+      set(path "pipelined, .+, [^,\n]+ windows, planned read depth [0-9]+, [0-9]+ windows? planned")
+      set(many "batched over one context: [0-9]+ windows of [^,\n]+ \\([^)]+\\), planned read depth [0-9]+ per file; the read rung is each file's own and is not reported")
+      set(stream "-: stream, [^,\n]+ windows, [0-9]+ of them")
+    else()
+      set(path "sequential, .+, [^,\n]+ windows, planned read depth [0-9]+\r?\n")
+      set(many "files hashed one at a time")
+      set(stream "-: read on this thread")
+    endif()
+    run_sum(out r ERR_VAR err ARGS --threads ${threads} -v big)
+    if(NOT r EQUAL 0 OR NOT out STREQUAL quiet
+       OR NOT err MATCHES "kernel [a-z0-9_]+ \\(--arch auto\\), ${threads} threads?"
+       OR NOT err MATCHES "big: ${path}")
+      message(FATAL_ERROR "-v, one file (--threads ${threads}): ${err}")
+    endif()
+    run_sum(out r ERR_VAR err ARGS --threads ${threads} -v STDIN "${WORK}/big")
+    if(NOT r EQUAL 0 OR NOT err MATCHES "${stream}")
+      message(FATAL_ERROR "-v, stdin (--threads ${threads}): ${err}")
+    endif()
+    run_sum(out r ERR_VAR err ARGS --threads ${threads} -v big a)
+    if(NOT r EQUAL 0 OR NOT err MATCHES "${many}")
+      message(FATAL_ERROR "-v, two files (--threads ${threads}): ${err}")
+    endif()
+  endforeach()
+  run_gen(ARGS --seed s --length 16 -v OUTPUT_QUIET ERROR_VARIABLE err
+    RESULT_VARIABLE r)
+  if(NOT r EQUAL 0 OR NOT err MATCHES "blake3ppgen: kernel [a-z0-9_]+, ${SMOKE_THREADS} threads")
+    message(FATAL_ERROR "blake3ppgen -v: ${err}")
+  endif()
+
+elseif(CASE STREQUAL "arena")
+  # --arena sets the window memory the files read at once share, for one
+  # file too, which then reads through the context; the digests are the
+  # ones without it. A request below one file's reads is raised, and said
+  # so. Standard input, --no-async, --diag and --raw do not read through
+  # the context, so --arena with them is refused.
+  set(chunk "0123456789abcdef")
+  string(REPEAT "${chunk}" 65536 mib)
+  file(WRITE "${WORK}/big" "${mib}${mib}${mib}")
+  file(WRITE "${WORK}/a" "a\n")
+  run_sum(want r0 ARGS big a)
+  run_sum(out r ERR_VAR err ARGS -v --arena 16 --window 1 big a)
+  if(NOT r EQUAL 0 OR NOT out STREQUAL want
+     OR NOT err MATCHES "batched over one context: 16 windows of 1 MiB \\(16 MiB\\)")
+    message(FATAL_ERROR "--arena 16 --window 1, two files (exit ${r}): ${err}")
+  endif()
+  run_sum(want r0 ARGS big)
+  run_sum(out r ERR_VAR err ARGS -v --arena 16 --window 1 big)
+  if(NOT r EQUAL 0 OR NOT out STREQUAL want
+     OR NOT err MATCHES "big: through one context, .*16 windows of 1 MiB \\(16 MiB\\)")
+    message(FATAL_ERROR "--arena 16 --window 1, one file (exit ${r}): ${err}")
+  endif()
+  run_sum(out r ERR_VAR err ARGS --arena 1 --window 1 --qd 4 big)
+  if(NOT r EQUAL 0 OR NOT out STREQUAL want
+     OR NOT err MATCHES "--arena 1 MiB is 1 window of 1 MiB; the arena is 4 MiB \\(4 windows\\)")
+    message(FATAL_ERROR "--arena below the reads (exit ${r}): ${err}")
+  endif()
+  expect_refused("${SUM}" "--arena on standard input" 2
+    "--arena applies to files" ARGS --arena 16 STDIN "${WORK}/a")
+  # A data "-" does not read through the context: as an operand it is
+  # refused, in a list or a checksum list per entry, and the files beside
+  # it still read through the context.
+  expect_refused("${SUM}" "--arena with a '-' operand" 2
+    "--arena applies to files" ARGS --arena 16 big -)
+  file(WRITE "${WORK}/dashlist" "big\n-\n")
+  run_sum(out r ERR_VAR err ARGS -v --arena 16 --window 1 --files-from dashlist)
+  if(NOT r EQUAL 1 OR NOT out STREQUAL want
+     OR NOT err MATCHES "dashlist:2: '-' cannot be read: --arena applies to files"
+     OR NOT err MATCHES "batched over one context: 16 windows of 1 MiB")
+    message(FATAL_ERROR "--arena, '-' in a list (exit ${r}): ${out} ${err}")
+  endif()
+  if(PYTHON)
+    execute_process(COMMAND "${PYTHON}" -c
+      "import sys; open(sys.argv[1], 'wb').write(b'big\\0-\\0')"
+      "${WORK}/dashlist0" RESULT_VARIABLE pr)
+    run_sum(out r ERR_VAR err ARGS -v --arena 16 --window 1 --files0-from dashlist0)
+    if(NOT pr EQUAL 0 OR NOT r EQUAL 1 OR NOT out STREQUAL want
+       OR NOT err MATCHES "dashlist0:2: '-' cannot be read: --arena applies to files"
+       OR NOT err MATCHES "batched over one context: 16 windows of 1 MiB")
+      message(FATAL_ERROR "--arena, '-' in a NUL list (exit ${r}): ${out} ${err}")
+    endif()
+  endif()
+  string(REGEX REPLACE "  big" "  -" dash_sum "${want}")
+  file(WRITE "${WORK}/dashsums" "${want}${dash_sum}")
+  run_sum(out r ERR_VAR err ARGS -v --arena 16 --window 1 --check dashsums)
+  if(NOT r EQUAL 1 OR NOT out MATCHES "^big: OK\r?\n-: FAILED open or read\r?\n$"
+     OR NOT err MATCHES "-: --arena applies to files"
+     OR NOT err MATCHES "batched over one context: 16 windows of 1 MiB")
+    message(FATAL_ERROR "--arena, '-' in a checksum list (exit ${r}): ${out} ${err}")
+  endif()
+  # A checksum list on standard input, named or implicit, reads its files
+  # through the context.
+  file(WRITE "${WORK}/sums" "${want}")
+  foreach(list "--check;-" "--check")
+    run_sum(out r ERR_VAR err ARGS -v --arena 16 --window 1 ${list} STDIN "${WORK}/sums")
+    if(NOT r EQUAL 0 OR NOT out MATCHES "^big: OK\r?\n$"
+       OR NOT err MATCHES "batched over one context: 16 windows of 1 MiB")
+      message(FATAL_ERROR "--arena with ${list} on stdin (exit ${r}): ${out} ${err}")
+    endif()
+  endforeach()
+  foreach(flag --no-async --diag --raw)
+    expect_refused("${SUM}" "--arena with ${flag}" 2 "excludes"
+      ARGS --arena 16 ${flag} big)
+  endforeach()
+
 elseif(CASE STREQUAL "utf8_names")
   # A name no single-byte code page holds (Greek, Latin-1, CJK), given on
   # the command line, opens and comes back in the digest line as its
@@ -628,21 +1014,76 @@ elseif(CASE STREQUAL "derive_key")
   endif()
 
 elseif(CASE STREQUAL "gen_deterministic")
+  # The stream for a seed is BLAKE3's extended output of the seed's bytes.
+  # The expected value comes from the upstream C implementation (BLAKE3
+  # 1.8.6, portable build): blake3_hasher_update("smoke") and 64 bytes of
+  # blake3_hasher_finalize().
   run_gen(ARGS --seed smoke --length 64 --hex
     OUTPUT_VARIABLE a RESULT_VARIABLE r1)
-  run_gen(ARGS --seed smoke --length 64 --hex
-    OUTPUT_VARIABLE b RESULT_VARIABLE r2)
-  if(NOT r1 EQUAL 0 OR NOT r2 EQUAL 0 OR NOT a STREQUAL b)
-    message(FATAL_ERROR "gen is not deterministic")
+  if(NOT r1 EQUAL 0 OR NOT a MATCHES
+     "^1a33b06ea45e7012643bbdb22e58add6a60b2b2028c23e1e73b36e9b3cfa12acb57e5ab2bc4639398a0954d02d4749389ec0c3b05089ae199cf2890fd15e8367\r?\n$")
+    message(FATAL_ERROR "gen --seed smoke differs from upstream BLAKE3: ${a}")
   endif()
   # Cross-check the tools: gen of the empty seed at length 32 IS the
   # blake3 digest of empty input.
   run_gen(ARGS --length 32 --hex
     OUTPUT_VARIABLE g RESULT_VARIABLE r3)
   if(NOT r3 EQUAL 0 OR NOT g MATCHES
-     "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262")
+     "^af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262\r?\n$")
     message(FATAL_ERROR "gen of empty seed != blake3 of empty input: ${g}")
   endif()
+
+elseif(CASE STREQUAL "gen_verify")
+  # --verify compares a file with the stream from --seek on. Here the
+  # file holds 5 MiB + 7 bytes of it and then another seed's bytes, so
+  # the first difference is past the first 4 MiB chunk; a --length the
+  # file is shorter or longer than fails too, on the parallel and the
+  # sequential fill.
+  run_gen(ARGS --seed v --seek 100 --length 5242887 --output "${WORK}/head"
+    RESULT_VARIABLE r1)
+  run_gen(ARGS --seed w --length 4194297 --output "${WORK}/tail"
+    RESULT_VARIABLE r2)
+  run_gen(ARGS --seed v --seek 100 --length 9M --output "${WORK}/good"
+    RESULT_VARIABLE r3)
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E cat "${WORK}/head" "${WORK}/tail"
+    OUTPUT_FILE "${WORK}/bad" RESULT_VARIABLE r4)
+  if(NOT r1 EQUAL 0 OR NOT r2 EQUAL 0 OR NOT r3 EQUAL 0 OR NOT r4 EQUAL 0)
+    message(FATAL_ERROR "gen_verify: writing the files failed")
+  endif()
+  foreach(threads 4 1)
+    set(t --threads ${threads})
+    foreach(len "" "--length;9M")
+      run_gen(ARGS ${t} --seed v --seek 100 ${len} --verify good
+        WORKING_DIRECTORY "${WORK}" OUTPUT_VARIABLE out RESULT_VARIABLE r)
+      if(NOT r EQUAL 0 OR NOT out MATCHES "^good: OK\r?\n$")
+        message(FATAL_ERROR "--verify of a good file (${t} ${len}): exit ${r}: ${out}")
+      endif()
+    endforeach()
+    run_gen(ARGS ${t} --seed v --seek 100 --verify bad
+      WORKING_DIRECTORY "${WORK}" OUTPUT_VARIABLE out RESULT_VARIABLE r)
+    if(NOT r EQUAL 1 OR NOT out MATCHES
+       "^bad: FAILED at offset 5242887 \\(stream offset 5242987\\)\r?\n$")
+      message(FATAL_ERROR "--verify of a bad file (${t}): exit ${r}: ${out}")
+    endif()
+  endforeach()
+  run_gen(ARGS --seed v --seek 100 --length 10M --verify good
+    WORKING_DIRECTORY "${WORK}" OUTPUT_VARIABLE out RESULT_VARIABLE r)
+  if(NOT r EQUAL 1 OR NOT out MATCHES "^good: FAILED, ends at offset 9437184 of 10485760\r?\n$")
+    message(FATAL_ERROR "--verify of a short file: exit ${r}: ${out}")
+  endif()
+  run_gen(ARGS --seed v --seek 100 --length 8M --verify good
+    WORKING_DIRECTORY "${WORK}" OUTPUT_VARIABLE out RESULT_VARIABLE r)
+  if(NOT r EQUAL 1 OR NOT out MATCHES "^good: FAILED, longer than 8388608 bytes\r?\n$")
+    message(FATAL_ERROR "--verify of a long file: exit ${r}: ${out}")
+  endif()
+  expect_refused("${GEN}" "--verify of a file that is not there" 1
+    "nofile: cannot read" ARGS --seed v --verify "${WORK}/nofile")
+  expect_refused("${GEN}" "--verify with --length inf" 2
+    "--verify needs a finite --length" ARGS --seed v --length inf --verify "${WORK}/good")
+  expect_refused("${GEN}" "--verify with --output" 2 "excludes"
+    ARGS --seed v --length 1 --output "${WORK}/o" --verify "${WORK}/good")
+  expect_refused("${GEN}" "--verify with --hex" 2 "excludes"
+    ARGS --seed v --hex --verify "${WORK}/good")
 
 elseif(CASE STREQUAL "gen_seek")
   # O(1) seek: a slice at an offset equals that region of the full stream.
@@ -751,6 +1192,53 @@ elseif(CASE STREQUAL "sum_batch_release")
     message(FATAL_ERROR "1024 files at --length 1 MiB in 2 GiB: exit ${r}: ${err}")
   endif()
 
+elseif(CASE STREQUAL "batch_boundary")
+  # More files than one batch takes (batch_max_entries, 4096): the lines
+  # across the boundary come out in input order and match the per-file
+  # path, and --check counts across it. The names are five characters, so
+  # the command line stays under Windows' 32 KiB.
+  set(names "")
+  foreach(i RANGE 1000 5099)
+    file(WRITE "${WORK}/f${i}" "${i}\n")
+    list(APPEND names "f${i}")
+  endforeach()
+  run_sum(batched r1 ARGS ${names})
+  run_sum(single r2 ARGS --threads 1 ${names})
+  if(NOT r1 EQUAL 0 OR NOT r2 EQUAL 0 OR NOT batched STREQUAL single)
+    message(FATAL_ERROR "4100 files: batched (exit ${r1}) and per-file "
+            "(exit ${r2}) output differ")
+  endif()
+  string(REGEX MATCHALL "\n" lines "${batched}")
+  list(LENGTH lines n)
+  if(NOT n EQUAL 4100)
+    message(FATAL_ERROR "4100 files printed ${n} lines")
+  endif()
+  # The same names from a list, read a batch at a time.
+  list(JOIN names "\n" body)
+  file(WRITE "${WORK}/names" "${body}\n")
+  run_sum(listed r3 ARGS --files-from names)
+  if(NOT r3 EQUAL 0 OR NOT listed STREQUAL batched)
+    message(FATAL_ERROR "4100 names from --files-from (exit ${r3}) differ")
+  endif()
+  # The list again, with a malformed line and a wrong digest past the
+  # first batch: f5098's line carries f5099's digest.
+  string(REGEX MATCH "([0-9a-f]+)  f5099\r?\n" m "${batched}")
+  set(other "${CMAKE_MATCH_1}")
+  string(REGEX REPLACE "[0-9a-f]+  f5098\r?\n" "not a checksum line\n${other}  f5098\n"
+         list "${batched}")
+  file(WRITE "${WORK}/list" "${list}")
+  run_sum(out r ARGS --check list ERR_VAR err)
+  string(REGEX MATCHALL ": OK\r?\n" ok "${out}")
+  list(LENGTH ok n_ok)
+  if(NOT r EQUAL 1 OR NOT n_ok EQUAL 4099
+     OR NOT out MATCHES "f5098: FAILED\r?\n"
+     OR NOT err MATCHES "list:4099: malformed line"
+     OR NOT err MATCHES "1 line is improperly formatted"
+     OR NOT err MATCHES "1 computed checksum did NOT match")
+    message(FATAL_ERROR "--check over 4100 entries: exit ${r}, ${n_ok} OK; "
+            "stderr: ${err}")
+  endif()
+
 elseif(CASE STREQUAL "trace_write_failure")
   # A trace that cannot be written is reported and fails the run, also
   # when it is small enough that nothing reaches the file before the
@@ -760,7 +1248,7 @@ elseif(CASE STREQUAL "trace_write_failure")
     return()
   endif()
   file(WRITE "${WORK}/a" "a\n")
-  execute_process(COMMAND ${EMULATOR} "${SUM}" --trace /dev/full a
+  execute_process(COMMAND ${EMULATOR} "${SUM}" --threads ${SMOKE_THREADS} --trace /dev/full a
     WORKING_DIRECTORY "${WORK}" OUTPUT_QUIET ERROR_VARIABLE err RESULT_VARIABLE r)
   if(r EQUAL 0 OR NOT err MATCHES "could not write /dev/full")
     message(FATAL_ERROR "blake3ppsum --trace /dev/full: exit ${r}: ${err}")
@@ -790,7 +1278,7 @@ elseif(CASE STREQUAL "gen_seed_file")
   endif()
   run_gen(ARGS --seed-file "${WORK}/seed" --length 64 --hex --threads 4
     OUTPUT_VARIABLE g RESULT_VARIABLE r3)
-  execute_process(COMMAND ${EMULATOR} "${SUM}" --length 64 "${WORK}/seed"
+  execute_process(COMMAND ${EMULATOR} "${SUM}" --threads ${SMOKE_THREADS} --length 64 "${WORK}/seed"
     OUTPUT_VARIABLE s RESULT_VARIABLE r4)
   string(SUBSTRING "${g}" 0 128 g)
   string(SUBSTRING "${s}" 0 128 s)
@@ -800,19 +1288,20 @@ elseif(CASE STREQUAL "gen_seed_file")
 
 elseif(CASE STREQUAL "gen_output")
   # --output (direct async I/O when available) must be byte-identical to
-  # the stdout stream. Odd length: exercises the unaligned-tail path and
-  # the preallocate-then-trim size logic.
+  # the stdout stream on both of its paths: one thread writes through the
+  # sequential writer, more than one through the pipeline. Odd length:
+  # exercises the unaligned-tail path and the preallocate-then-trim size
+  # logic.
   run_gen(ARGS --seed o --length 20000003
     OUTPUT_FILE "${WORK}/stdout_stream" RESULT_VARIABLE r1)
   run_gen(ARGS --seed o --length 20000003
-    --output "${WORK}/direct"
-    RESULT_VARIABLE r2)
+    --output "${WORK}/sequential" --threads 1 RESULT_VARIABLE r2)
   run_gen(ARGS --seed o --length 20000003
-    --output "${WORK}/threaded" --threads 4 RESULT_VARIABLE r3)
+    --output "${WORK}/pipelined" --threads 4 RESULT_VARIABLE r3)
   execute_process(COMMAND ${CMAKE_COMMAND} -E compare_files
-    "${WORK}/stdout_stream" "${WORK}/direct" RESULT_VARIABLE same1)
+    "${WORK}/stdout_stream" "${WORK}/sequential" RESULT_VARIABLE same1)
   execute_process(COMMAND ${CMAKE_COMMAND} -E compare_files
-    "${WORK}/stdout_stream" "${WORK}/threaded" RESULT_VARIABLE same2)
+    "${WORK}/stdout_stream" "${WORK}/pipelined" RESULT_VARIABLE same2)
   if(NOT r1 EQUAL 0 OR NOT r2 EQUAL 0 OR NOT r3 EQUAL 0
      OR NOT same1 EQUAL 0 OR NOT same2 EQUAL 0)
     message(FATAL_ERROR "--output file diverges from the stdout stream")
@@ -820,12 +1309,11 @@ elseif(CASE STREQUAL "gen_output")
 
 elseif(CASE STREQUAL "sum_errors")
   # The failure paths: a missing input, a --check list with comments,
-  # a malformed line and a missing file, a missing list, and the one
-  # usage error (key and data both on stdin).
-  run_sum(out res ARGS missing.bin)
-  if(res EQUAL 0)
-    message(FATAL_ERROR "a missing input did not fail")
-  endif()
+  # a malformed line and a missing file, a missing list, and the usage
+  # errors, which exit 2 whether the tool or its option parser finds
+  # them.
+  expect_refused("${SUM}" "a missing input" 1 "blake3ppsum: missing.bin: "
+    ARGS missing.bin)
   file(WRITE "${WORK}/f" "hello blake3pp")
   run_sum(sums res ARGS f)
   if(NOT res EQUAL 0)
@@ -834,17 +1322,21 @@ elseif(CASE STREQUAL "sum_errors")
   string(REPEAT "0" 64 zeros)
   file(WRITE "${WORK}/list" "# a comment\n\n${sums}abc f\n${zeros}  nofile\n")
   run_sum(out res ARGS --check list)
-  if(res EQUAL 0 OR NOT out MATCHES "f: OK" OR NOT out MATCHES "FAILED open or read")
+  if(NOT res EQUAL 1 OR NOT out MATCHES "f: OK" OR NOT out MATCHES "FAILED open or read")
     message(FATAL_ERROR "--check did not report the bad lines (rc=${res}): ${out}")
   endif()
-  run_sum(out res ARGS --check nolist)
-  if(res EQUAL 0)
-    message(FATAL_ERROR "--check of a missing list did not fail")
-  endif()
-  run_sum(out res ARGS --keyed - - STDIN "${WORK}/f")
-  if(res EQUAL 0)
-    message(FATAL_ERROR "key and data both on stdin was accepted")
-  endif()
+  expect_refused("${SUM}" "--check of a missing list" 1
+    "blake3ppsum: nolist: cannot open" ARGS --check nolist)
+  expect_refused("${SUM}" "key and data both on stdin" 2
+    "with the key on stdin, data must come from files"
+    ARGS --keyed - - STDIN "${WORK}/f")
+  expect_refused("${SUM}" "an unknown option" 2 "--bogus" ARGS --bogus f)
+  expect_refused("${SUM}" "--trace-agents without --trace" 2
+    "--trace-agents requires --trace" ARGS --trace-agents f)
+  expect_refused("${SUM}" "--keyed with --derive-key" 2
+    "--keyed excludes --derive-key" ARGS --keyed k --derive-key c f)
+  expect_refused("${SUM}" "--threads 0" 2 "--threads: must be at least 1"
+    ARGS --threads 0 f)
 
 elseif(CASE STREQUAL "key_forms")
   # A 32-byte raw key equals its 64-hex spelling; the key may come from
@@ -897,33 +1389,37 @@ elseif(CASE STREQUAL "gen_errors")
   if(NOT r1 EQUAL 0 OR NOT r2 EQUAL 0 OR NOT a STREQUAL b)
     message(FATAL_ERROR "--length 1K is not 1024 bytes")
   endif()
-  foreach(bad "--length;12X" "--length;abc" "--seek;inf"
-              "--seed-file;${WORK}/nope" "--output;${WORK}/no/such/dir/out")
-    run_gen(ARGS --seed s --length 16 ${bad}
-    OUTPUT_QUIET ERROR_QUIET RESULT_VARIABLE r)
-    if(r EQUAL 0)
-      message(FATAL_ERROR "gen accepted '${bad}'")
-    endif()
-  endforeach()
-  # A negative size, a size whose suffix multiplication overflows 64 bits
-  # and a --window whose byte count overflows size_t fail before any
-  # output. The timeout bounds a run that takes -1 as 2^64-1 bytes; a
-  # timed-out run leaves a message in r, not an exit code.
-  foreach(bad "--length;-1" "--length;16777216T" "--seek;-5"
-              "--length;16;--output;${WORK}/window.bin;--window;17592186044416")
-    run_gen(ARGS --seed s ${bad}
-      OUTPUT_QUIET ERROR_QUIET RESULT_VARIABLE r TIMEOUT 60)
-    if(NOT r MATCHES "^[1-9][0-9]*$")
-      message(FATAL_ERROR "gen did not reject '${bad}': ${r}")
-    endif()
-  endforeach()
+  # Each refused for its own reason, and before any output: the tool's
+  # usage errors exit 2, those of the option parser too, and an output
+  # that cannot be opened 1. A negative size is refused rather than taken
+  # as 2^64-1 bytes, and a suffix whose multiplication overflows 64 bits,
+  # or a --window whose byte count overflows size_t, is refused too.
+  expect_refused("${GEN}" "a bad size suffix" 2 "size: unknown unit suffix"
+    ARGS --seed s --length 12X)
+  expect_refused("${GEN}" "a size that is not a number" 2 "size: malformed size"
+    ARGS --seed s --length abc)
+  expect_refused("${GEN}" "an infinite --seek" 2 "--seek: must be finite"
+    ARGS --seed s --length 16 --seek inf)
+  expect_refused("${GEN}" "a missing seed file" 2 "blake3ppgen: .*nope"
+    ARGS --seed-file "${WORK}/nope" --length 16)
+  expect_refused("${GEN}" "an unwritable --output" 1
+    "blake3ppgen: (open|CreateFileW): "
+    ARGS --seed s --length 16 --output "${WORK}/no/such/dir/out")
+  expect_refused("${GEN}" "a negative size" 2 "size: malformed size"
+    ARGS --seed s --length -1)
+  expect_refused("${GEN}" "a size past 64 bits" 2 "size: too large"
+    ARGS --seed s --length 16777216T)
+  expect_refused("${GEN}" "a negative --seek" 2 "size: malformed size"
+    ARGS --seed s --seek -5)
+  expect_refused("${GEN}" "a --window past size_t" 2
+    "--window: must be a positive number of MiB"
+    ARGS --seed s --length 16 --output "${WORK}/window.bin"
+         --window 17592186044416)
   # --window counts MiB from 1: 0 is refused by the option's validator,
   # not taken as the default.
-  run_gen(ARGS --seed s --length 16 --output ${WORK}/w0.bin --window 0
-    OUTPUT_QUIET ERROR_VARIABLE err RESULT_VARIABLE r)
-  if(r EQUAL 0 OR NOT err MATCHES "--window")
-    message(FATAL_ERROR "gen --window 0 was accepted: exit ${r}: ${err}")
-  endif()
+  expect_refused("${GEN}" "--window 0" 2
+    "--window: must be a positive number of MiB"
+    ARGS --seed s --length 16 --output "${WORK}/w0.bin" --window 0)
 
 elseif(CASE STREQUAL "engines")
   # The engine introspection, end to end. --version prints the list the

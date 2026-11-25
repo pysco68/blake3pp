@@ -8,23 +8,19 @@
 // layer, and the whole point of this driver is that the in-memory path
 // does not need that layer.
 //
-// The rest is equivalence: hash_into and parallel_hasher have to agree
-// with the plain sequential hasher over every shape of input, and the
-// shapes that matter are the ones around a window boundary.
+// The rest is the memory source under the pipeline: a stop ends a run
+// once, and a run hashes what it was given. The public multi-core API's
+// agreement with the sequential hasher is tests/parallel.cpp's.
 
-#include <algorithm>
-#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <random>
 #include <span>
-#include <string_view>
 #include <system_error>
 #include <thread>
 #include <vector>
 
-#include <blake3pp/detail/memory_driver.hpp>
+#include <blake3pp/detail/drivers/memory_driver.hpp>
 #include <blake3pp/parallel.hpp>
 #include <blake3pp/parallel_backend.hpp>
 #include <doctest/doctest.h>
@@ -204,157 +200,6 @@ TEST_CASE("two spans share one memory driver") {
   CHECK(drv.poll(true) == 2);
   CHECK(pa.calls == 1);
   CHECK(pb.calls == 1);
-}
-
-// ------------------------------------------------------------------
-// hash_into: every shape of input agrees with the sequential hasher.
-
-TEST_CASE("hash_into agrees with the sequential hasher at every size") {
-  auto sched = blake3pp::get_parallel_scheduler();
-  const std::size_t win = blake3pp::detail::memory_window_bytes(8u << 20);
-  const std::size_t part = blake3pp::chunk_size * blake3pp::detail::min_part_chunks;
-  const std::vector<std::size_t> sizes{
-      0, 1, 1024, part, blake3pp::detail::min_pipeline_bytes - 1,
-      blake3pp::detail::min_pipeline_bytes, win - 1, win, win + 1,
-      3 * win + 4321};
-  const auto bytes = pattern(3 * win + 8192, 11);
-  std::array<std::byte, blake3pp::key_size> key{};
-  for (std::size_t i = 0; i < key.size(); ++i) {
-    key[i] = static_cast<std::byte>(i * 7 + 1);
-  }
-
-  for (const std::size_t n : sizes) {
-    CAPTURE(n);
-    const std::span<const std::byte> in{bytes.data(), n};
-    CHECK(blake3pp::hash(in, sched) == blake3pp::hash(in));
-    CHECK(blake3pp::keyed_hash(key, in, sched) == blake3pp::keyed_hash(key, in));
-    CHECK(blake3pp::derive_key("ctx", in, sched) ==
-          blake3pp::derive_key("ctx", in));
-    // The stack budget changes the part count and the table size, and
-    // must change nothing else.
-    CHECK(blake3pp::hash<blake3pp::stack_budget{64}>(in, sched) ==
-          blake3pp::hash(in));
-    CHECK(blake3pp::hash<blake3pp::stack_budget{1024}>(in, sched) ==
-          blake3pp::hash(in));
-  }
-}
-
-TEST_CASE("hash_into agrees on every arch the build can reach") {
-  auto sched = blake3pp::get_parallel_scheduler();
-  const std::size_t win = blake3pp::detail::memory_window_bytes(8u << 20);
-  const auto bytes = pattern(2 * win + 777, 12);
-  const std::span<const std::byte> in{bytes};
-  for (const auto a : blake3pp::available_arches()) {
-    CAPTURE(blake3pp::to_string(a));
-    // The sequential reference for a named variant is a hasher built on
-    // it; core's hash() always takes the best available.
-    blake3pp::hasher ref(a);
-    ref.update(in);
-    CHECK(blake3pp::hash(in, sched, a) == ref.finalize());
-  }
-}
-
-// ------------------------------------------------------------------
-// parallel_hasher: the boundary is where this can go wrong.
-
-namespace {
-
-// Feeds `parts` to a parallel_hasher and to a plain one, and compares.
-// The plain hasher is the definition of correct here; every split of the
-// same bytes has to reach the same digest.
-template <class Sched>
-void check_split(Sched sched, std::span<const std::byte> msg,
-                 std::size_t window, const std::vector<std::size_t>& parts,
-                 int mode) {
-  std::array<std::byte, blake3pp::key_size> key{};
-  for (std::size_t i = 0; i < key.size(); ++i) {
-    key[i] = static_cast<std::byte>(i * 3 + 2);
-  }
-  blake3pp::parallel_hasher_options opts{};
-  opts.window_bytes = window;
-  blake3pp::parallel_hasher ph =
-      mode == 0 ? blake3pp::parallel_hasher{sched, opts}
-      : mode == 1
-          ? blake3pp::parallel_hasher{
-                sched, std::span<const std::byte, blake3pp::key_size>{key},
-                opts}
-          : blake3pp::parallel_hasher{sched, std::string_view{"ctx"}, opts};
-  blake3pp::hasher ref = mode == 0   ? blake3pp::hasher{}
-                         : mode == 1 ? blake3pp::hasher::keyed(key)
-                                     : blake3pp::hasher::derive_key("ctx");
-  std::size_t at = 0;
-  for (std::size_t n : parts) {
-    n = std::min(n, msg.size() - at);
-    const std::span<const std::byte> p = msg.subspan(at, n);
-    ph.update(p);
-    ref.update(p);
-    at += n;
-    CHECK(ph.count() == ref.count());
-  }
-  CHECK(ph.finalize() == ref.finalize());
-}
-
-}  // namespace
-
-// A message that ends exactly on a window boundary is the case that gets
-// this wrong: the final window would look like an ordinary interior one,
-// and a subtree pushed into the hasher must never contain the message's
-// last chunk. Every split below is fixed, so a failure names itself.
-TEST_CASE("parallel_hasher agrees across boundary-exact splits") {
-  auto sched = blake3pp::get_parallel_scheduler();
-  const auto msg = pattern(4 * 1024 * 1024 + 4096, 13);
-  for (const std::size_t w : {std::size_t{64 * 1024}, std::size_t{1024 * 1024}}) {
-    CAPTURE(w);
-    for (int mode = 0; mode < 3; ++mode) {
-      CAPTURE(mode);
-      const std::span<const std::byte> m{msg};
-      // Whole windows, delivered whole.
-      check_split(sched, m.first(w), w, {w}, mode);
-      check_split(sched, m.first(2 * w), w, {2 * w}, mode);
-      check_split(sched, m.first(3 * w), w, {3 * w}, mode);
-      // Whole windows, delivered one window at a time.
-      check_split(sched, m.first(3 * w), w, {w, w, w}, mode);
-      // Split exactly on a boundary, in two calls.
-      check_split(sched, m.first(3 * w), w, {2 * w, w}, mode);
-      // Split mid-window, so a call has to finish a part-built window.
-      check_split(sched, m.first(3 * w), w, {w / 2, w, w, w / 2}, mode);
-      check_split(sched, m.first(3 * w), w, {w + 1, w - 1, w}, mode);
-      check_split(sched, m.first(3 * w), w, {1, 3 * w - 1}, mode);
-      check_split(sched, m.first(3 * w), w, {3 * w - 1, 1}, mode);
-      // A tail past the last boundary.
-      check_split(sched, m.first(2 * w + 4096), w, {2 * w + 4096}, mode);
-      check_split(sched, m.first(2 * w + 4096), w, {w, w, 4096}, mode);
-    }
-  }
-}
-
-// The fixed splits above are the cases reasoning predicts; this is the
-// one that finds what it did not. Seeded, so a failure reproduces.
-TEST_CASE("parallel_hasher agrees over random split sequences") {
-  auto sched = blake3pp::get_parallel_scheduler();
-  constexpr std::size_t w = 1024 * 1024;
-#if defined(BLAKE3PP_TEST_REDUCED_CASES)
-  constexpr unsigned seeds = 4;
-  const auto msg = pattern(6 * w, 14);
-#else
-  constexpr unsigned seeds = 24;
-  const auto msg = pattern(20 * w, 14);
-#endif
-  for (unsigned seed = 1; seed <= seeds; ++seed) {
-    CAPTURE(seed);
-    std::mt19937 rng(seed);
-    // From one byte to three windows, so both the sub-window path and
-    // the multi-window one are hit, many times each.
-    std::uniform_int_distribution<std::size_t> pick(1, 3 * w);
-    std::vector<std::size_t> parts;
-    for (std::size_t at = 0; at < msg.size();) {
-      const std::size_t n = std::min(pick(rng), msg.size() - at);
-      parts.push_back(n);
-      at += n;
-    }
-    check_split(sched, std::span<const std::byte>{msg}, w, parts,
-                static_cast<int>(seed % 3));
-  }
 }
 
 // ------------------------------------------------------------------

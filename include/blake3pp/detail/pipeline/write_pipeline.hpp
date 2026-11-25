@@ -41,11 +41,11 @@
 
 #include <blake3pp/detail/contract.hpp>
 #include <blake3pp/detail/current_cpu.hpp>
-#include <blake3pp/detail/driver.hpp>
-#include <blake3pp/detail/driver_loop.hpp>
-#include <blake3pp/detail/ex_compat.hpp>
-#include <blake3pp/detail/io_geometry.hpp>
-#include <blake3pp/detail/pipeline_plan.hpp>
+#include <blake3pp/detail/drivers/driver.hpp>
+#include <blake3pp/detail/exec/ex_compat.hpp>
+#include <blake3pp/detail/pipeline/driver_loop.hpp>
+#include <blake3pp/detail/plan/io_geometry.hpp>
+#include <blake3pp/detail/plan/pipeline_plan.hpp>
 #include <blake3pp/trace.hpp>
 
 namespace blake3pp::detail {

@@ -13,8 +13,8 @@
 #include <utility>
 
 #include <blake3pp/detail/contract.hpp>
-#include <blake3pp/detail/driver.hpp>
-#include <blake3pp/detail/waiter.hpp>
+#include <blake3pp/detail/drivers/driver.hpp>
+#include <blake3pp/detail/drivers/waiter.hpp>
 
 namespace blake3pp::detail {
 

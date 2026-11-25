@@ -11,6 +11,9 @@
 
 #if defined(BLAKE3PP_CPU_DETECT_X86)
 
+#include <array>
+#include <cstddef>
+
 #if defined(_MSC_VER)
 #include <intrin.h>
 #else
@@ -20,32 +23,30 @@
 namespace blake3pp::detail {
 namespace {
 
-void x86_cpuid(unsigned leaf, unsigned subleaf, unsigned out[4]) noexcept {
+// cpuid(leaf, subleaf) as eax, ebx, ecx, edx. All zero for a leaf above
+// the CPU's maximum basic leaf, so feature tests read a definite absence.
+std::array<unsigned, 4> x86_cpuid(unsigned leaf, unsigned subleaf) noexcept {
+  std::array<unsigned, 4> out{};
 #if defined(_MSC_VER)
-  // A leaf above the CPU's maximum basic leaf returns the highest leaf's
-  // data on Intel and zeros on AMD. Zero it here so feature tests read a
-  // definite absence, as the GNU path below does.
+  // Such a leaf returns the highest leaf's data on Intel and zeros on
+  // AMD.
   int r[4];
   __cpuid(r, 0);
   if (leaf > static_cast<unsigned>(r[0])) {
-    for (int i = 0; i < 4; ++i) {
-      out[i] = 0;
-    }
-    return;
+    return out;
   }
   __cpuidex(r, static_cast<int>(leaf), static_cast<int>(subleaf));
-  for (int i = 0; i < 4; ++i) {
+  for (std::size_t i = 0; i < out.size(); ++i) {
     out[i] = static_cast<unsigned>(r[i]);
   }
 #else
-  // Returns 0 WITHOUT writing the outputs when the CPU's max basic
-  // leaf is below the request; zero them so feature tests read a
-  // deterministic "absent" instead of stale registers.
+  // Returns 0 without writing the outputs for such a leaf.
   if (__get_cpuid_count(leaf, subleaf, &out[0], &out[1], &out[2],
                         &out[3]) == 0) {
-    out[0] = out[1] = out[2] = out[3] = 0;
+    out = {};
   }
 #endif
+  return out;
 }
 
 unsigned x86_xgetbv0() noexcept {
@@ -74,13 +75,10 @@ struct x86_state {
 const x86_state& x86_probe() noexcept {
   static const x86_state s = [] {
     x86_state st;
-    unsigned r[4];
-    x86_cpuid(1, 0, r);
-    st.ecx1 = r[2];
+    st.ecx1 = x86_cpuid(1, 0)[2];
     if ((st.ecx1 >> 27) & 1u) {  // OSXSAVE: XGETBV is legal
       st.xcr0 = x86_xgetbv0();
-      x86_cpuid(7, 0, r);
-      st.ebx7 = r[1];
+      st.ebx7 = x86_cpuid(7, 0)[1];
     }
     return st;
   }();

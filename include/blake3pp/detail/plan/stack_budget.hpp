@@ -56,7 +56,7 @@ void stack_budget_below_two_parts();
 /// @see docs/api.md for what the knob trades away, and
 /// docs/freestanding.md for the measured frames and a worked case.
 struct stack_budget {
-  /// The stack one part's chaining value takes.
+  /// The bytes one part's chaining value takes.
   static constexpr std::size_t bytes_per_part = 32;
 
   /// The budget in bytes.
@@ -78,7 +78,7 @@ struct stack_budget {
   }
 };
 
-/// The default budget: 32 KiB of stack, 1024 parts.
+/// The default budget: 32 KiB, 1024 parts.
 inline constexpr stack_budget default_stack_budget{32 * 1024};
 
 namespace detail {

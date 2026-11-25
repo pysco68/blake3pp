@@ -5,12 +5,15 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <format>
 #include <iterator>
 #include <limits>
 #include <map>
 #include <new>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -92,7 +95,10 @@ using std::println;
 template <class... Args>
 void print(std::FILE* stream, std::format_string<Args...> fmt,
            Args&&... args) {
-  std::fputs(std::format(fmt, std::forward<Args>(args)...).c_str(), stream);
+  // Written with its byte count: a NUL in the text (--zero) is part of
+  // the output.
+  const std::string text = std::format(fmt, std::forward<Args>(args)...);
+  std::fwrite(text.data(), 1, text.size(), stream);
 }
 
 template <class... Args>
@@ -103,11 +109,11 @@ void println(std::FILE* stream, std::format_string<Args...> fmt,
 }
 #endif
 
-// Exit status convention shared by the tools, after the coreutils
-// checksum programs: 1 when the work itself failed (a file could not be
-// read, a checksum did not match), 2 when the invocation was wrong
-// (unusable option values, an input that cannot be opened before any
-// work starts).
+// Exit status convention of blake3ppsum and blake3ppgen, after the
+// coreutils checksum programs: 1 when the work itself failed (a file
+// could not be read, a checksum did not match), 2 when the invocation
+// was wrong (unusable option values, an input that cannot be opened
+// before any work starts). The bench programs keep CLI11's own codes.
 inline constexpr int exit_failure = 1;
 inline constexpr int exit_usage = 2;
 
@@ -194,6 +200,66 @@ inline const CLI::CheckedTransformer& arch_transformer() {
     names += blake3pp::to_string(e, d);
   }
   return "no " + (names.empty() ? std::string("async") : names) + " queue";
+}
+
+// What --version prints for `tool`: the library's version and providers,
+// the kernel variants compiled in and which this CPU runs, and the I/O
+// engines compiled in and which this kernel grants.
+[[nodiscard]] inline std::string version_text(std::string_view tool) {
+  std::string variants;
+  for (const auto a : blake3pp::compiled_arches()) {
+    std::format_to(std::back_inserter(variants), " {}{}",
+                   blake3pp::to_string(a),
+                   blake3pp::is_available(a) ? "" : "[no cpu support]");
+  }
+  // Variants the CPU supports that this binary does not carry (e.g.
+  // xthead on T-Head silicon in a build whose compiler could not express
+  // it). The line is printed only when there are any.
+  std::string uncompiled;
+  for (const auto a : blake3pp::all_arches()) {
+    if (a != blake3pp::arch::auto_detect && blake3pp::cpu_supports(a) &&
+        !blake3pp::is_available(a)) {
+      std::format_to(std::back_inserter(uncompiled), " {}",
+                     blake3pp::to_string(a));
+    }
+  }
+  // The I/O engines in the same form: those the build carries, which of
+  // them this kernel grants, and what a fresh open engages. Whether a
+  // given FILE keeps the engine and bypasses the cache needs an open;
+  // probe_file_io() answers that.
+  std::string engines;
+  for (const auto e : blake3pp::compiled_io_engines()) {
+    std::format_to(std::back_inserter(engines), " {}{}",
+                   blake3pp::to_string(e),
+                   blake3pp::is_available(e) ? "" : "[no os support]");
+  }
+  std::string text = std::format(
+      "{} (blake3pp {})\n"
+      "simd provider: {}\n"
+      "execution provider: {}\n"
+      "variants:{} (auto -> {})",
+      tool, blake3pp::version(), blake3pp::simd_provider(),
+      blake3pp::execution_provider(), variants,
+      blake3pp::to_string(blake3pp::best_available()));
+  if (!uncompiled.empty()) {
+    std::format_to(std::back_inserter(text),
+                   "\ncpu also supports:{} (not compiled in)", uncompiled);
+  }
+  std::format_to(std::back_inserter(text), "\nio engines:{} (auto -> {})",
+                 engines, blake3pp::to_string(blake3pp::best_io_engine()));
+  return text;
+}
+
+// Whether the file at `path` is worth starting a compute pool for:
+// asking a compute_pool for its scheduler starts its threads, and below
+// min_pipeline_bytes the library hashes sequentially anyway. A size the
+// filesystem will not give (a block device) counts as large, since the
+// pipeline is the better guess for it; a size it reports as zero (a procfs
+// entry) counts as small.
+[[nodiscard]] inline bool worth_a_pool(const std::filesystem::path& path) {
+  std::error_code ec;
+  const std::uintmax_t size = std::filesystem::file_size(path, ec);
+  return ec || size >= blake3pp::detail::min_pipeline_bytes;
 }
 #endif  // BLAKE3PP_WITH_IO
 

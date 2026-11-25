@@ -48,7 +48,7 @@
 // return to a caller that destroys everything. Only the loop itself may
 // be touched after a push -- its publisher count and its driver's wake
 // -- and the loop is what waits those threads out before run_until
-// returns. ThreadSanitizer is the only thing that catches a violation.
+// returns.
 //
 // A fourth rule covers how a run ends, and it is the reason the stop
 // path looks the way it does: the pipeline completes EXACTLY ONCE, with
@@ -82,8 +82,8 @@
 #include <type_traits>
 #include <utility>
 
-#include <blake3pp/detail/driver.hpp>
-#include <blake3pp/detail/ex_compat.hpp>
+#include <blake3pp/detail/drivers/driver.hpp>
+#include <blake3pp/detail/exec/ex_compat.hpp>
 #include <blake3pp/trace.hpp>
 
 namespace blake3pp::detail {

@@ -23,6 +23,7 @@
 #include <system_error>
 #include <utility>
 
+#include "io/offset.hpp"
 #include "io/options.hpp"
 #include "io/transfer.hpp"
 
@@ -163,7 +164,8 @@ struct win_file {
   //    plain again by set_size() once the file is complete.
   // The sparse flag has to precede the preallocation for the range to be
   // a hole, and a valid data length can only be set on a file that is not
-  // sparse.
+  // sparse, so a SetFileValidData that fails with the privilege granted
+  // leaves the file neither, and the writes zero-fill.
   void open_file(const std::filesystem::path& path,
                  const file_open_options& how) {
     access = how.write ? GENERIC_WRITE : GENERIC_READ;
@@ -185,7 +187,7 @@ struct win_file {
       if (set_end_of_file(how.preallocate_bytes) && want_valid_data) {
         valid_data = ::SetFileValidData(
                          plain.get(),
-                         static_cast<LONGLONG>(how.preallocate_bytes)) != 0;
+                         os_offset<LONGLONG>(how.preallocate_bytes)) != 0;
       }
     }
   }
@@ -285,7 +287,7 @@ struct win_file {
   // rules of its own, and the plain handle has none.
   [[nodiscard]] bool set_end_of_file(std::uint64_t bytes) noexcept {
     LARGE_INTEGER to;
-    to.QuadPart = static_cast<LONGLONG>(bytes);
+    to.QuadPart = os_offset<LONGLONG>(bytes);
     if (::SetFilePointerEx(plain.get(), to, nullptr, FILE_BEGIN) == 0) {
       return false;
     }

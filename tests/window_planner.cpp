@@ -13,9 +13,9 @@
 #include <vector>
 
 #include <blake3pp/core.hpp>
-#include <blake3pp/detail/pipeline_plan.hpp>
-#include <blake3pp/detail/stack_budget.hpp>
-#include <blake3pp/detail/window_planner.hpp>
+#include <blake3pp/detail/plan/pipeline_plan.hpp>
+#include <blake3pp/detail/plan/stack_budget.hpp>
+#include <blake3pp/detail/plan/window_planner.hpp>
 #include <doctest/doctest.h>
 
 namespace {
@@ -146,6 +146,8 @@ pipeline_plan stream_plan() {
 }
 
 }  // namespace
+
+TEST_SUITE_BEGIN("window_planner");
 
 TEST_CASE("a seekable file's windows tile the message as the tree needs") {
   for (const std::size_t window : {std::size_t{64} * 1024,
@@ -286,3 +288,5 @@ TEST_CASE("a stream cannot start off the grid") {
   CHECK_THROWS_AS(window_planner<default_stack_budget>(plan, 0, no_end_yet),
                   std::logic_error);
 }
+
+TEST_SUITE_END();
