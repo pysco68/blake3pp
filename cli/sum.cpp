@@ -19,7 +19,6 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
-#include <iostream>
 #include <iterator>
 #include <limits>
 #include <optional>
@@ -712,7 +711,7 @@ void report_read_diagnosis(const blake3pp::diagnosis& r, unsigned threads,
 // A read error on the list, a list without one well-formed line, and
 // under --ignore-missing a list none of whose files was verified, are
 // reported and counted in bad_lists.
-void run_check(engine& eng, std::istream& in, std::string_view list_name,
+void run_check(engine& eng, b3cli::input_file& in, std::string_view list_name,
                const check_policy& policy, check_counts& counts) {
   const std::uint64_t verified_before = counts.verified;
   std::vector<std::string> names;
@@ -746,7 +745,7 @@ void run_check(engine& eng, std::istream& in, std::string_view list_name,
   // return is dropped, and none starts a comment.
   const char delim = policy.zero ? '\0' : '\n';
   std::string line;
-  for (std::uint64_t line_no = 1; std::getline(in, line, delim); ++line_no) {
+  for (std::uint64_t line_no = 1; in.read_record(line, delim); ++line_no) {
     const std::optional<std::string_view> entry =
         policy.zero ? (line.empty() ? std::nullopt
                                     : std::optional<std::string_view>{line})
@@ -771,8 +770,9 @@ void run_check(engine& eng, std::istream& in, std::string_view list_name,
       return;
     }
   }
-  if (in.bad() || !in.eof()) {
-    println(stderr, "blake3ppsum: {}: read error", list_name);
+  if (in.error()) {
+    println(stderr, "blake3ppsum: {}: read error: {}", list_name,
+            in.error().message());
     counts.bad_lists++;
   } else if (listed == 0) {
     println(stderr, "blake3ppsum: {}: no properly formatted checksum lines found",
@@ -800,15 +800,12 @@ bool run_checks(engine& eng, const std::vector<std::string>& lists,
     if (std::ferror(stdout) != 0) {
       break;
     }
-    if (f == "-") {
-      run_check(eng, std::cin, "-", policy, counts);
-      continue;
-    }
     // Binary, as standard input is: the parser drops the carriage return
     // of a CRLF line itself, on every platform.
-    std::ifstream in(f, std::ios::binary);
-    if (!in) {
-      println(stderr, "blake3ppsum: {}: cannot open", f);
+    b3cli::input_file in;  // standard input until a path is opened
+    if (f != "-" && !in.open(f)) {
+      println(stderr, "blake3ppsum: {}: cannot open: {}", f,
+              in.error().message());
       counts.bad_lists++;
       continue;
     }

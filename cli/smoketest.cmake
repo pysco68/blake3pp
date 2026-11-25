@@ -382,7 +382,8 @@ elseif(CASE STREQUAL "check_batched")
 elseif(CASE STREQUAL "check_empty_list")
   # A list without one well-formed line verifies nothing and fails, as an
   # empty or comment-only list does in sha256sum -c; so does a list that
-  # cannot be read (a directory).
+  # cannot be read (a directory), which is reported as the read error it
+  # is and not as a list without lines. Windows refuses the open instead.
   file(WRITE "${WORK}/empty_list" "")
   file(WRITE "${WORK}/comment_list" "# only a comment\n\n# and another\n")
   foreach(list IN ITEMS empty_list comment_list)
@@ -396,10 +397,15 @@ elseif(CASE STREQUAL "check_empty_list")
     message(FATAL_ERROR "--check of a comment-only stdin did not fail (rc=${res}): ${err}")
   endif()
   file(MAKE_DIRECTORY "${WORK}/dir")
+  if(CMAKE_HOST_WIN32)
+    set(dir_error "dir: cannot open")
+  else()
+    set(dir_error "dir: read error")
+  endif()
   run_sum(out res ERR_VAR err ARGS --check dir)
-  if(NOT res EQUAL 1
-     OR NOT err MATCHES "read error|cannot open|no properly formatted checksum lines found")
-    message(FATAL_ERROR "--check of a directory did not fail (rc=${res}): ${err}")
+  if(NOT res EQUAL 1 OR NOT err MATCHES "${dir_error}"
+     OR err MATCHES "no properly formatted checksum lines found")
+    message(FATAL_ERROR "--check of a directory (rc=${res}): ${err}")
   endif()
 
 elseif(CASE STREQUAL "check_crlf")
