@@ -83,8 +83,8 @@ namespace blake3pp::async {
 ///               hashers work as they do everywhere else.
 /// @param path   The file to read; copied.
 /// @param sched  Where the subtree compressions run.
-/// @param opts   Per-call knobs: direct_io, which can only turn the
-///               context's default off.
+/// @param opts   Per-call knobs: io, where io_mode::buffered overrides
+///               the context's io_mode::direct for this file.
 /// @param tracer How to record (<blake3pp/trace.hpp>): the default
 ///               null_tracer records nothing; buffer_tracer{&buf} fills
 ///               the buffer with this file's window records. A type
@@ -110,7 +110,7 @@ template <stack_budget Budget, class Sched, tracer Tracer = null_tracer>
 /// @param ctx    The context whose windows and driver this borrows.
 /// @param path   The file to read; copied.
 /// @param sched  Where the subtree compressions run.
-/// @param opts   Per-call knobs: the arch, the mode, and direct_io. The
+/// @param opts   Per-call knobs: the arch, the mode, and io. The
 ///               sender copies them, the mode's key or context included,
 ///               so nothing they name has to outlive the call.
 /// @param tracer How to record, as for async_update_file().

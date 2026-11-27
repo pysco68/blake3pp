@@ -117,9 +117,10 @@ write_report write_file(const std::filesystem::path& path, std::uint64_t size,
   detail::io_driver::file file(
       drv, path,
       detail::io_driver::open_options{.write = true,
-                                      .direct_io = opts.direct_io,
+                                      .direct_io = opts.io == io_mode::direct,
                                       .preallocate_bytes = size,
-                                      .waive_zero_fill = opts.waive_zero_fill});
+                                      .waive_zero_fill = opts.allocation ==
+                                          ntfs_allocation::valid_data});
   detail::run_write_pipeline(drv, file, std::forward<Scheduler>(sched),
                              std::forward<Fill>(fill), size,
                              {.window_bytes = opts.window_bytes,

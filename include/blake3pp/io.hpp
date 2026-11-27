@@ -56,6 +56,51 @@ namespace blake3pp {
 
 class trace_buffer;
 
+/// How a file's bytes travel between the device and memory.
+enum class io_mode : std::uint8_t {
+  /// Past the page cache where the platform supports it, and through it
+  /// where it does not.
+  direct,
+  /// Through the page cache.
+  buffered,
+};
+
+/// Where io_uring issues a request. Ignored where the platform has no
+/// such notion.
+enum class submit_mode : std::uint8_t {
+  /// On the kernel's I/O worker threads (IOSQE_ASYNC).
+  offload,
+  /// Inside the submit call, on the submitting thread.
+  immediate,
+};
+
+/// Whether transfers go to the platform's asynchronous engine.
+enum class engine_mode : std::uint8_t {
+  /// Queued asynchronously where the platform offers it.
+  async,
+  /// Synchronous calls on a few I/O threads of the library's own, which
+  /// is what a platform without an async engine does anyway.
+  sync,
+};
+
+/// Which Windows engine asynchronous transfers use.
+enum class windows_engine : std::uint8_t {
+  /// The I/O ring (Windows 11, `ioringapi.h`) where the machine has one,
+  /// and the completion port where it does not.
+  ioring,
+  /// The completion port.
+  iocp,
+};
+
+/// How a Windows write keeps NTFS from zeroing ahead of it; see
+/// file_write_options::allocation.
+enum class ntfs_allocation : std::uint8_t {
+  /// The file is sparse for the duration of the run.
+  sparse,
+  /// The valid data length is set to the preallocation up front.
+  valid_data,
+};
+
 /// The pipeline's knobs: what update_file() takes. The hasher it streams
 /// into already carries the SIMD variant and the mode.
 struct file_io_options {
@@ -80,33 +125,29 @@ struct file_io_options {
   /// smaller windows within the same 128 MiB. docs/pipeline.md carries the
   /// measurement.
   unsigned queue_depth = detail::default_queue_depth;
-  /// Bypass the page cache where the platform supports it; degrades to
-  /// buffered reads where it does not. A file below 512 KiB
-  /// (detail::min_pipeline_bytes) is read through the page cache either
-  /// way: it runs without the pipeline, and buffered is the faster read
-  /// there, by 5-10% on a four-drive PCIe 5 stripe (the figures are at
-  /// detail::min_pipeline_bytes).
-  bool direct_io = true;
-  /// Issue each read on the kernel's I/O worker threads instead of inline
-  /// in the submitting thread (Linux: io_uring's IOSQE_ASYNC). Issuing a
-  /// large direct read costs real CPU time, and inline it is paid by the
-  /// thread that also drives the hash; kernels since 6.x issue inline
-  /// whenever they can, so this asks for the hand-off explicitly. Ignored
-  /// where the platform has no such notion.
-  bool offload_submit = true;
-  /// Queue reads asynchronously where the platform offers it. Off performs
-  /// them synchronously on a few I/O threads of the library's own, which
-  /// is what a platform with no async engine does anyway. The engines this
-  /// gives up are the ones is_async() marks; for a given build,
-  /// compiled_io_engines() filtered by is_async() names them. Which rung
-  /// was engaged is reported after the fact: read_backend(trace.driver())
-  /// for a read, write_report::backend for a write.
-  bool async = true;
-  /// Windows: prefer the I/O ring (Windows 11, `ioringapi.h`) over the
-  /// completion port where the machine has one. Off selects the port,
-  /// which is also what a machine without a ring gets; the engaged rung
-  /// is reported after the fact and names which one ran.
-  bool ioring = true;
+  /// io_mode::direct bypasses the page cache where the platform supports
+  /// it, and degrades to buffered reads where it does not. A file below
+  /// 512 KiB (detail::min_pipeline_bytes) is read through the page cache
+  /// either way: it runs without the pipeline, and buffered is the faster
+  /// read there, by 5-10% on a four-drive PCIe 5 stripe (the figures are
+  /// at detail::min_pipeline_bytes).
+  io_mode io = io_mode::direct;
+  /// submit_mode::offload issues each read on the kernel's I/O worker
+  /// threads instead of inside the submit call (Linux: io_uring's
+  /// IOSQE_ASYNC). Issuing a large direct read costs real CPU time, and
+  /// immediate submission pays it on the thread that also drives the
+  /// hash; kernels since 6.x issue inline whenever they can, so offload
+  /// asks for the hand-off explicitly.
+  submit_mode submit = submit_mode::offload;
+  /// engine_mode::sync gives up the engines is_async() marks; for a given
+  /// build, compiled_io_engines() filtered by is_async() names them. Which
+  /// rung was engaged is reported after the fact:
+  /// read_backend(trace.driver()) for a read, write_report::backend for a
+  /// write.
+  engine_mode engine = engine_mode::async;
+  /// Windows only; see windows_engine. The engaged rung is reported after
+  /// the fact and names which one ran.
+  windows_engine windows_api = windows_engine::ioring;
   /// Where to record per-window timing (<blake3pp/trace.hpp>); nullptr
   /// records nothing, at the cost of one branch per window.
   ///
@@ -203,17 +244,14 @@ struct hash_file_options {
   /// Windows in flight at once, four by default; clamped to [2, 256]; see
   /// file_io_options.
   unsigned queue_depth = detail::default_queue_depth;
-  /// Bypass the page cache where the platform supports it; see
-  /// file_io_options for the small-file exception.
-  bool direct_io = true;
-  /// Issue reads on the kernel's I/O worker threads; see file_io_options.
-  bool offload_submit = true;
-  /// Queue reads asynchronously where the platform offers it; see
-  /// file_io_options.
-  bool async = true;
-  /// Windows: prefer the I/O ring over the completion port; see
-  /// file_io_options.
-  bool ioring = true;
+  /// See file_io_options, for the small-file exception too.
+  io_mode io = io_mode::direct;
+  /// See file_io_options.
+  submit_mode submit = submit_mode::offload;
+  /// See file_io_options.
+  engine_mode engine = engine_mode::async;
+  /// See file_io_options.
+  windows_engine windows_api = windows_engine::ioring;
   /// Plain, keyed or key-derivation mode: `hash_mode::keyed(key)` or
   /// `hash_mode::derive_key(context)`, named as hasher spells them.
   ///
@@ -230,10 +268,10 @@ struct hash_file_options {
   constexpr operator file_io_options() const noexcept {
     return {.window_bytes = window_bytes,
             .queue_depth = queue_depth,
-            .direct_io = direct_io,
-            .offload_submit = offload_submit,
-            .async = async,
-            .ioring = ioring,
+            .io = io,
+            .submit = submit,
+            .engine = engine,
+            .windows_api = windows_api,
             .trace = trace};
   }
 };
@@ -353,18 +391,20 @@ struct file_io_probe {
   /// Windows in flight at most, reading or being hashed, in the scheduler
   /// form; never more than the file has.
   unsigned windows = 0;
-  /// Whether the open asks for the cache bypass: the caller's direct_io,
-  /// granted only to a file of at least 512 KiB (detail::min_pipeline_bytes)
-  /// and to a size the filesystem would not give.
-  bool direct_io = false;
+  /// Whether the open asks for the cache bypass: the caller's
+  /// io_mode::direct, granted only to a file of at least 512 KiB
+  /// (detail::min_pipeline_bytes) and to a size the filesystem would not
+  /// give.
+  io_mode io = io_mode::buffered;
   /// The rung the open landed on, spelled as write_report::backend is:
   /// an engine token as to_string(io_engine) gives it ("io_uring",
   /// "ioring", "iocp", "gcd", "aio", "pread", "readfile", "stdio"),
   /// then "+direct" or "+nocache" where the cache bypass engaged, then
-  /// " (inline submit)" where offload_submit was off and the reason
-  /// appended where the async engine was asked for and refused.
-  /// Where the bypass was asked for and the filesystem declined it, this
-  /// says so by naming the buffered rung while direct_io above is true.
+  /// " (inline submit)" where submit_mode::immediate was asked for, and
+  /// the reason appended where the async engine was asked for and
+  /// refused. Where the bypass was asked for and the filesystem declined
+  /// it, this says so by naming the buffered rung while `io` above is
+  /// io_mode::direct.
   ///
   /// The leading token is an engine name: to_string(io_engine) spells the
   /// same words from the same table, so `backend` and best_io_engine()
@@ -483,10 +523,9 @@ enum class io_direction : std::uint8_t { read, write };
 /// completion later, false for the rungs that transfer on the calling
 /// thread.
 ///
-/// These are the engines file_io_options::async and
-/// file_write_options::async give up. Filter compiled_io_engines() by
-/// this to name them for a build, as the tools do for their --no-async
-/// help text.
+/// These are the engines engine_mode::sync gives up. Filter
+/// compiled_io_engines() by this to name them for a build, as the tools
+/// do for their --no-async help text.
 /// @param e  Any engine.
 [[nodiscard]] bool is_async(io_engine e) noexcept;
 
@@ -510,44 +549,39 @@ struct file_write_options {
   /// described above. A caller that knows its pool is smaller than the
   /// machine, or its device prefers less in flight, sets it.
   unsigned queue_depth = detail::default_write_queue_depth;
-  /// Bypass the page cache where the platform can.
-  bool direct_io = true;
-  /// io_uring: issue on io-wq rather than inline in the submit call.
-  bool offload_submit = true;
-  /// Queue writes asynchronously where the platform offers it. Off
-  /// writes synchronously on the library's own I/O threads, as a platform
-  /// with no async engine does anyway. The engines this gives up are the
-  /// ones is_async() marks; for a given build, compiled_io_engines()
-  /// filtered by is_async() names them.
-  bool async = true;
-  /// Windows: prefer the I/O ring (Windows 11, `ioringapi.h`) over the
-  /// completion port where the machine has one. Off selects the port,
-  /// which is also what a machine without a ring gets; the engaged rung
-  /// is reported after the fact and names which one ran.
-  bool ioring = true;
-  /// Windows only: set the valid data length up front instead of making
-  /// the file sparse.
+  /// See io_mode.
+  io_mode io = io_mode::direct;
+  /// See submit_mode.
+  submit_mode submit = submit_mode::offload;
+  /// engine_mode::sync gives up the engines is_async() marks; for a given
+  /// build, compiled_io_engines() filtered by is_async() names them.
+  engine_mode engine = engine_mode::async;
+  /// Windows only; see windows_engine. The engaged rung is reported after
+  /// the fact and names which one ran.
+  windows_engine windows_api = windows_engine::ioring;
+  /// Windows only: how the writer keeps NTFS from zeroing ahead of the
+  /// writes.
   ///
   /// NTFS zeroes every byte between a file's valid data length and a
   /// write that lands beyond it, so that no reader sees the blocks a
   /// deleted file left there; with several writes in flight that zeroing
-  /// is most of the write's cost. By default the writer makes the file
+  /// is most of the write's cost. sparse, the default, makes the file
   /// sparse for the duration of the run, which turns those gaps into holes
   /// (read as zeros, nothing exposed), and clears the flag once the file is
   /// complete. A run that fails leaves a sparse file with holes.
   ///
-  /// This flag sets the valid data length to the preallocation up front
+  /// valid_data sets the valid data length to the preallocation up front
   /// (SetFileValidData), which is faster still. It needs
   /// SeManageVolumePrivilege, which the request enables on the PROCESS
   /// token, and until the writes land the file exposes whatever its disk
   /// blocks held before. Where the privilege is not held, the sparse route
-  /// is taken as if the flag were off.
+  /// is taken.
   ///
   /// write_report::backend says which route ran: "+validdata", "+sparse",
   /// or neither where the file system refused sparse files too. Unix
   /// preallocates unwritten extents that read as zeros, and ignores the
-  /// flag.
-  bool waive_zero_fill = false;
+  /// field.
+  ntfs_allocation allocation = ntfs_allocation::sparse;
   /// Where to record per-window timing (<blake3pp/trace.hpp>) in the
   /// forms that take a scheduler; nullptr records nothing, and the
   /// sequential forms record nothing either. The stamps carry the write
@@ -569,8 +603,8 @@ struct write_report {
   /// - "+direct" or "+nocache" where the cache bypass engaged;
   /// - on Windows, "+sparse" or "+validdata" for how the preallocation was
   ///   kept from zeroing ahead of the writes (see
-  ///   file_write_options::waive_zero_fill);
-  /// - " (inline submit)" where offload_submit was off;
+  ///   file_write_options::allocation);
+  /// - " (inline submit)" where submit_mode::immediate was asked for;
   /// - the reason, where an asynchronous rung was asked for and refused.
   ///
   /// So "io_uring+direct", "iocp+direct+sparse",
@@ -595,10 +629,11 @@ write_report write_sequential(const std::filesystem::path& path,
                       .queue_depth = opts.queue_depth != 0
                                          ? opts.queue_depth
                                          : sequential_write_queue_depth,
-                      .direct_io = opts.direct_io,
+                      .direct_io = opts.io == io_mode::direct,
                       .engine = detail::engine_of(opts),
                       .preallocate_bytes = preallocate,
-                      .waive_zero_fill = opts.waive_zero_fill});
+                      .waive_zero_fill = opts.allocation ==
+                                          ntfs_allocation::valid_data});
   std::uint64_t done = 0;
   for (;;) {
     file_writer::buffer b = writer.acquire();

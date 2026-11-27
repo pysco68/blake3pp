@@ -109,7 +109,7 @@ TEST_CASE("hash_file matches in-memory hash across size classes") {
     const auto expected = blake3pp::hash(content);
     CHECK(blake3pp::hash_file(f.path) == expected);  // fs::path overload
     CHECK(blake3pp::hash_file(f.path, small_windows) == expected);
-    CHECK(blake3pp::hash_file(f.path, {.direct_io = false}) == expected);
+    CHECK(blake3pp::hash_file(f.path, {.io = blake3pp::io_mode::buffered}) == expected);
   }
 }
 
@@ -855,12 +855,13 @@ TEST_CASE("missing file throws system_error") {
 TEST_CASE("a traced sequential update_file names its read backend") {
   const auto content = make_input(1024 * 1024 + 3);
   const temp_file f(content);
-  for (const bool async : {true, false}) {
-    CAPTURE(async);
+  for (const auto engine :
+       {blake3pp::engine_mode::async, blake3pp::engine_mode::sync}) {
+    CAPTURE(engine);
     std::vector<blake3pp::window_record> windows(64);
     blake3pp::trace_buffer trace(windows, std::span<blake3pp::agent_record>{});
     blake3pp::hasher h;
-    blake3pp::update_file(h, f.path, {.async = async, .trace = &trace});
+    blake3pp::update_file(h, f.path, {.engine = engine, .trace = &trace});
     CHECK(h.finalize() == blake3pp::hash(content));
     CHECK_FALSE(blake3pp::read_backend(trace.driver()).empty());
   }
@@ -904,7 +905,7 @@ TEST_CASE("probe_file_io reports the open mode and the rung without reading") {
   const auto ps = blake3pp::probe_file_io(fs.path);
   MESSAGE("small: " << ps.backend);
   CHECK(ps.file_bytes == small.size());
-  CHECK(!ps.direct_io);
+  CHECK(ps.io == blake3pp::io_mode::buffered);
   CHECK(ps.windows == 1);
   CHECK(ps.backend.find("direct") == std::string::npos);
   CHECK(ps.backend.find("nocache") == std::string::npos);
@@ -912,7 +913,7 @@ TEST_CASE("probe_file_io reports the open mode and the rung without reading") {
   const auto pl = blake3pp::probe_file_io(fl.path);
   MESSAGE("large: " << pl.backend);
   CHECK(pl.file_bytes == large.size());
-  CHECK(pl.direct_io);
+  CHECK(pl.io == blake3pp::io_mode::direct);
   CHECK(pl.window_bytes == blake3pp::detail::rounded_window_bytes(
                                blake3pp::file_io_options{}.window_bytes));
   CHECK(pl.reads_in_flight == blake3pp::detail::clamp_queue_depth(
@@ -921,8 +922,9 @@ TEST_CASE("probe_file_io reports the open mode and the rung without reading") {
   CHECK(!pl.backend.empty());
 
   // The caller's refusal is final, whatever the size.
-  const auto pb = blake3pp::probe_file_io(fl.path, {.direct_io = false});
-  CHECK(!pb.direct_io);
+  const auto pb =
+      blake3pp::probe_file_io(fl.path, {.io = blake3pp::io_mode::buffered});
+  CHECK(pb.io == blake3pp::io_mode::buffered);
   CHECK(pb.backend.find("direct") == std::string::npos);
 
   // The geometry is the plan's: a request is rounded as the pipeline
@@ -1159,7 +1161,8 @@ TEST_CASE("a probe's engine token is the name best_io_engine() gives") {
   const auto small = make_input(100 * 1000);
   const temp_file fsm(small);
   CHECK(engine_token(blake3pp::probe_file_io(fsm.path).backend) == expected);
-  CHECK(engine_token(blake3pp::probe_file_io(fl.path, {.direct_io = false})
+  CHECK(engine_token(blake3pp::probe_file_io(
+                         fl.path, {.io = blake3pp::io_mode::buffered})
                          .backend) == expected);
 
   // The write side names itself from the same table. It is held to the
@@ -1817,30 +1820,41 @@ TEST_CASE("foreign path-like types write and probe files") {
 // designated spelling compiles for reading, hashing and writing alike;
 // io_context_options follows it too (tests/async_io.cpp). Compiling is
 // the check.
+// The I/O choices are enums, each its own type: a positional
+// initializer of booleans, which once meant whatever the field order
+// said, no longer compiles.
+static_assert(!std::is_constructible_v<blake3pp::file_write_options,
+                                       std::size_t, unsigned, bool, bool>);
+static_assert(!std::is_constructible_v<blake3pp::file_io_options,
+                                       std::size_t, unsigned, bool>);
+static_assert(!std::is_convertible_v<bool, blake3pp::io_mode>);
+static_assert(!std::is_convertible_v<blake3pp::submit_mode,
+                                     blake3pp::engine_mode>);
+
 TEST_CASE("the options structs share one field order") {
   [[maybe_unused]] const blake3pp::file_io_options read{
       .window_bytes = 1 << 20,
       .queue_depth = 4,
-      .direct_io = false,
-      .offload_submit = false,
-      .async = false,
-      .ioring = false,
+      .io = blake3pp::io_mode::buffered,
+      .submit = blake3pp::submit_mode::immediate,
+      .engine = blake3pp::engine_mode::sync,
+      .windows_api = blake3pp::windows_engine::iocp,
       .trace = nullptr};
   [[maybe_unused]] const blake3pp::hash_file_options hash{
       .window_bytes = 1 << 20,
       .queue_depth = 4,
-      .direct_io = false,
-      .offload_submit = false,
-      .async = false,
-      .ioring = false,
+      .io = blake3pp::io_mode::buffered,
+      .submit = blake3pp::submit_mode::immediate,
+      .engine = blake3pp::engine_mode::sync,
+      .windows_api = blake3pp::windows_engine::iocp,
       .trace = nullptr};
   [[maybe_unused]] const blake3pp::file_write_options write{
       .window_bytes = 1 << 20,
       .queue_depth = 4,
-      .direct_io = false,
-      .offload_submit = false,
-      .async = false,
-      .ioring = false,
+      .io = blake3pp::io_mode::buffered,
+      .submit = blake3pp::submit_mode::immediate,
+      .engine = blake3pp::engine_mode::sync,
+      .windows_api = blake3pp::windows_engine::iocp,
       .trace = nullptr};
 }
 

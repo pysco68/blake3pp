@@ -39,7 +39,7 @@ blake3pp::digest hash_file_async_from_other_tu(
   blake3pp::async::io_context ctx({.window_bytes = 64 * 1024,
                                    .queue_depth = 2,
                                    .windows = 2,
-                                   .direct_io = false});
+                                   .io = blake3pp::io_mode::buffered});
   linkage_result out;
   auto op = blake3pp::ex::connect(
       blake3pp::async::async_hash_file(ctx, path,

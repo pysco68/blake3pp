@@ -414,11 +414,15 @@ int run_main(int argc, char** argv) {
   // The write options both file sinks start from; each sets its own
   // window, depth and trace.
   const blake3pp::file_write_options base_wopts{
-      .direct_io = !no_direct,
-      .offload_submit = !inline_submit,
-      .async = !no_async,
-      .ioring = !no_ioring,
-      .waive_zero_fill = waive_zero_fill};
+      .io = no_direct ? blake3pp::io_mode::buffered : blake3pp::io_mode::direct,
+      .submit = inline_submit ? blake3pp::submit_mode::immediate
+                              : blake3pp::submit_mode::offload,
+      .engine = no_async ? blake3pp::engine_mode::sync
+                         : blake3pp::engine_mode::async,
+      .windows_api = no_ioring ? blake3pp::windows_engine::iocp
+                               : blake3pp::windows_engine::ioring,
+      .allocation = waive_zero_fill ? blake3pp::ntfs_allocation::valid_data
+                                    : blake3pp::ntfs_allocation::sparse};
 
   if (output != "-" && pool.parallel() && remaining.total()) {
     // File sink, pipelined: windows are filled on the pool and written

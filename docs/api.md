@@ -193,7 +193,7 @@ reading anything. The detail of what a hash then did is the trace's
 ```cpp
 auto p = blake3pp::probe_file_io("dataset.parquet");
 p.backend;     // "io_uring+direct", "iocp", "pread", ...
-p.direct_io;   // what was asked of the filesystem
+p.io;          // what was asked of the filesystem
 p.windows;     // windows the pipeline would keep in flight
 ```
 
@@ -275,10 +275,10 @@ direct read is real CPU work — pinning the pages, splitting and queueing
 the bios, 1.5-1.9 ms per 64 MiB on a four-drive PCIe 5 stripe under
 kernel 7.0 — and inline it lands on the thread that also waits for the
 window's hash. Kernels since 6.x take the inline path whenever they can,
-which halved the pipeline there, 22 against 41 GiB/s. The
-`offload_submit` option turns the hand-off off for callers who want the
-submit inline (`--inline-submit` in the tools), and the writer behind
-`blake3ppgen --output` takes the same option.
+which halved the pipeline there, 22 against 41 GiB/s.
+`.submit = submit_mode::immediate` turns the hand-off off for callers who
+want the submit inline (`--inline-submit` in the tools), and the writer
+behind `blake3ppgen --output` takes the same option.
 
 #### A stream instead of a file
 

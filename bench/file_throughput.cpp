@@ -443,7 +443,7 @@ void io_sweep(const std::string& path, std::uint64_t bytes,
           "cache drops {} ({})\n",
           seq_only ? "sequential" : "parallel",
           static_cast<double>(bytes) / (1024.0 * 1024.0), reps,
-          opts.direct_io ? "direct I/O" : "--no-direct",
+          opts.io == blake3pp::io_mode::direct ? "direct I/O" : "--no-direct",
           cold ? "active" : "unavailable",
           cold ? "before every rep"
                : "needs root or elevation; direct I/O bypasses the page "
@@ -533,9 +533,9 @@ int run_null_source(double gib, const bench_settings& s) {
   blake3pp::file_io_options io_opts{
       .window_bytes = opts.window_bytes,
       .queue_depth = opts.queue_depth,
-      .direct_io = opts.direct_io,
-      .offload_submit = opts.offload_submit,
-      .ioring = opts.ioring};
+      .io = opts.io,
+      .submit = opts.submit,
+      .windows_api = opts.windows_api};
   const b3tool::modelled_device dev =
       b3tool::modelled_device::at_rate(s.null_rate, s.null_knee, win);
   if (!s.trace_path.empty()) {
@@ -603,8 +603,10 @@ int run_null_source(double gib, const bench_settings& s) {
         kernel_before = read_kernel_counters();
         drv.emplace(blake3pp::detail::io_driver_options{
                         .async = true,
-                        .offload_submit = opts.offload_submit,
-                        .ioring = opts.ioring},
+                        .offload_submit =
+                            opts.submit == blake3pp::submit_mode::offload,
+                        .ioring = opts.windows_api ==
+                                  blake3pp::windows_engine::ioring},
                     plan.reads_in_flight, total, null_filler,
                     plan.window_bytes * plan.windows, dev);
         nf.emplace(*drv);
@@ -699,8 +701,10 @@ int run_null_sink(double gib, const bench_settings& s) {
         cooldown();
         drv.emplace(blake3pp::detail::io_driver_options{
                         .async = true,
-                        .offload_submit = opts.offload_submit,
-                        .ioring = opts.ioring},
+                        .offload_submit =
+                            opts.submit == blake3pp::submit_mode::offload,
+                        .ioring = opts.windows_api ==
+                                  blake3pp::windows_engine::ioring},
                     windows, total, null_filler, win * windows, dev);
         nf.emplace(*drv);
       },
@@ -733,7 +737,7 @@ int run_file(const std::string& path, const bench_settings& s) {
         path.c_str(),
         {.window_bytes = opts.window_bytes,
          .queue_depth = opts.queue_depth,
-         .direct_io = opts.direct_io,
+         .direct_io = opts.io == blake3pp::io_mode::direct,
          .engine = blake3pp::detail::engine_of(opts)});
     bytes = probe.file_size();
     println(stdout, "file: {} ({:.1f} MiB), backend: {}, window {} MiB, qd {}",
@@ -774,7 +778,7 @@ int run_file(const std::string& path, const bench_settings& s) {
   const bool cold = drop_caches();
   println(stdout, "cache: {}",
           cold ? "dropped before every rep"
-          : opts.direct_io
+          : opts.io == blake3pp::io_mode::direct
               ? "not dropped (needs root or elevation); one untimed direct "
                 "pass first, so every timed pass meets the same cache"
               : "NOT DROPPED (needs root or elevation): with --no-direct, "
@@ -792,7 +796,7 @@ int run_file(const std::string& path, const bench_settings& s) {
         path.c_str(),
         {.window_bytes = opts.window_bytes,
          .queue_depth = opts.queue_depth,
-         .direct_io = opts.direct_io,
+         .direct_io = opts.io == blake3pp::io_mode::direct,
          .engine = blake3pp::detail::engine_of(opts)});
     auto w = r.next();
     while (w.has_value()) {
@@ -805,7 +809,7 @@ int run_file(const std::string& path, const bench_settings& s) {
   // without a drop the first timed pass would read RAM and every later
   // one the device. One untimed pass leaves the cache as every timed pass
   // will find it.
-  if (!cold && opts.direct_io) {
+  if (!cold && opts.io == blake3pp::io_mode::direct) {
     raw_pass();
   }
   const double raw_s = best_cold_seconds(s.reps, cold, raw_pass);
@@ -1010,10 +1014,10 @@ int main(int argc, char** argv) {
     return b3tool::exit_usage;
   }
 
-  opts.direct_io = !no_direct;
-  opts.async = !no_async;
-  opts.offload_submit = !inline_submit;
-  opts.ioring = !no_ioring;
+  opts.io = no_direct ? blake3pp::io_mode::buffered : blake3pp::io_mode::direct;
+  opts.engine = no_async ? blake3pp::engine_mode::sync : blake3pp::engine_mode::async;
+  opts.submit = inline_submit ? blake3pp::submit_mode::immediate : blake3pp::submit_mode::offload;
+  opts.windows_api = no_ioring ? blake3pp::windows_engine::iocp : blake3pp::windows_engine::ioring;
   const bench_settings s{.opts = opts,
                          .reps = reps,
                          .cooldown_s = cooldown_s,

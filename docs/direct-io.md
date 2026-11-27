@@ -2,8 +2,8 @@
 
 [← blake3pp](../README.md)
 
-`file_io_options::direct_io` and `file_write_options::direct_io`
-(`<blake3pp/io.hpp>`, both default `true`) ask the file pipeline to
+`io_mode::direct` in `file_io_options::io` and `file_write_options::io`
+(`<blake3pp/io.hpp>`, the default for both) asks the file pipeline to
 bypass the OS page cache: every read or write goes straight to the
 device instead of through buffered pages. [The API](api.md#from-memory-or-from-a-file)
 covers where the option sits among the pipeline's other knobs; this page
@@ -44,12 +44,12 @@ queue the application owns, one `SubmitIoRing` hands a whole batch to the
 kernel, and completions are popped from a second queue. Where the machine
 offers `IORING_VERSION_3` -- reads, writes, cancel and registration --
 `src/io/windows/engine.hpp` takes it; everything older gets the completion
-port. `file_io_options::ioring` and `file_write_options::ioring` (both
-default `true`) choose the port instead, which is what the IOCP-against-
-IoRing comparison needs, and the rung names below say which one ran. The
-entry points are resolved from `KernelBase.dll` at first use rather than
-linked, so a binary built against the Windows 11 SDK still loads on
-Windows 10.
+port. `windows_engine::iocp` in `file_io_options::windows_api` and
+`file_write_options::windows_api` chooses the port instead, which is what
+the IOCP-against-IoRing comparison needs, and the rung names below say
+which one ran. The entry points are resolved from `KernelBase.dll` at
+first use rather than linked, so a binary built against the Windows 11
+SDK still loads on Windows 10.
 
 FreeBSD reaches the device through the one widely deployed Unix
 asynchronous file API that is not io_uring: POSIX AIO. `src/io/freebsd/aio.hpp`
@@ -154,7 +154,7 @@ separate case of GCD itself being unavailable.
 
 A file a filesystem will not open for direct I/O -- tmpfs, overlayfs,
 some network and virtual filesystems -- is read or written buffered
-instead, automatically: asking for `direct_io = true` and having it
+instead, automatically: asking for `io_mode::direct` and having it
 refused is not an error, and nothing throws because the device could not
 be bypassed. Which rung was engaged is reported after the fact.
 
@@ -173,7 +173,7 @@ and whether one open kept its engine need a path: that is
   the file as `update_file()` would, returns the plan's geometry, whether
   the bypass was asked for, and the rung the open landed on, then closes
   it. The spellings are the same as below, so a buffered rung beside
-  `direct_io == true` says the filesystem declined.
+  `io == io_mode::direct` says the filesystem declined.
 - During or after a hash the rung reaches a caller through the trace:
   `blake3pp::read_backend(buffer.driver())` after an `update_file()` that
   was given a `trace_buffer` ([Performance tracing](tracing.md)). The
@@ -191,7 +191,7 @@ and whether one open kept its engine need a path: that is
 `"stdio"` is not a rung anything degrades to: it is the fixed answer on
 platforms with none of the five async engines (wasm), and on no other
 platform. `" (inline submit)"` is appended on
-Linux when `offload_submit` was turned off. When the async engine itself
+Linux when `submit_mode::immediate` was asked for. When the async engine itself
 was asked for and refused, not just the cache bypass -- a kernel too old
 for io_uring, or io_uring blocked by seccomp policy -- the Linux backend
 appends why: `" [io_uring: EPERM, blocked by policy]"` or
@@ -231,7 +231,7 @@ device writes 5.9.
 Two ways out, and the writer takes them in this order:
 
 - **The valid data length set up front** (`SetFileValidData`), asked for
-  with `file_write_options::waive_zero_fill`. Nothing is zeroed and
+  with `.allocation = ntfs_allocation::valid_data`. Nothing is zeroed and
   nothing is zeroed later: 4.4-5.6 GiB/s at the automatic depth on the
   same drive. It needs `SeManageVolumePrivilege`, which the request
   enables on the process token, and until the writes land the file
@@ -270,7 +270,7 @@ bet stops paying off, or actively costs, in a few shapes:
   than direct at every size up to 256 KiB and direct 12% faster at 1 MiB,
   so the plan reads a file below `min_pipeline_bytes` (512 KiB, the size
   at which the pipeline is skipped as well) through the page cache
-  whatever `direct_io` says. A file whose size the filesystem will not
+  whatever `io` says. A file whose size the filesystem will not
   give counts as large.
 - **A filesystem that refuses it.** Network filesystems, overlay and
   virtual filesystems, and some container volumes decline `O_DIRECT` /

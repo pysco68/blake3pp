@@ -48,19 +48,15 @@ struct io_context_options {
   /// the same ceiling, and `windows` is ignored. The budget is what a caller
   /// knows; how many windows it buys depends on the window size.
   std::size_t arena_bytes = 0;
-  /// Bypass the page cache where the platform supports it, per file.
-  /// A file whose window grid is unaligned is opened buffered whatever
-  /// this says, because every window after an unaligned one starts
-  /// unaligned too.
-  bool direct_io = true;
-  /// Issue reads on the kernel's I/O worker threads; see
-  /// file_io_options.
-  bool offload_submit = true;
-  /// Windows: prefer the I/O ring (Windows 11, `ioringapi.h`) over the
-  /// completion port where the machine has one. Off selects the port,
-  /// which is also what a machine without a ring gets; the engaged rung
-  /// is reported after the fact and names which one ran.
-  bool ioring = true;
+  /// See io_mode; per file. A file whose window grid is unaligned is
+  /// opened buffered whatever this says, because every window after an
+  /// unaligned one starts unaligned too.
+  io_mode io = io_mode::direct;
+  /// See file_io_options.
+  submit_mode submit = submit_mode::offload;
+  /// Windows only; see windows_engine. The engaged rung is reported after
+  /// the fact and names which one ran.
+  windows_engine windows_api = windows_engine::ioring;
 };
 
 /// A driver, an arena of windows and the one thread that runs them.
@@ -86,7 +82,8 @@ class basic_io_context {
   explicit basic_io_context(const io_context_options& opts = {})
       : opts_(opts),
         plan_(blake3pp::detail::plan_pipeline(0, opts.window_bytes,
-                                              opts.queue_depth, opts.direct_io,
+                                              opts.queue_depth,
+                                              opts.io == io_mode::direct,
                                               /*file_bytes=*/0)),
         // Every window holds at most one read, so the pool's size is
         // also the most the driver can ever have outstanding.
@@ -360,9 +357,9 @@ struct file_outcome {
 /// Knobs for async_update_file(). The window geometry and the read
 /// mechanism are the context's (io_context_options).
 struct file_options {
-  /// Bypass the page cache. This can only turn the context's direct_io
-  /// off for this file, not on.
-  bool direct_io = true;
+  /// io_mode::buffered overrides the context's io_mode::direct for this
+  /// file; io_mode::direct leaves the context's choice in place.
+  io_mode io = io_mode::direct;
 };
 
 /// Knobs for async_hash_file(): file_options, plus the hasher the
@@ -375,7 +372,7 @@ struct hash_options {
   /// to outlive the call.
   hash_mode mode{};
   /// As for file_options.
-  bool direct_io = true;
+  io_mode io = io_mode::direct;
 };
 
 /// Knobs for async_update_files().
@@ -387,7 +384,7 @@ struct many_files_options {
   /// keeps a device and a pool busy over many small files.
   unsigned in_flight = 0;
   /// As for file_options, for every file of the batch.
-  bool direct_io = true;
+  io_mode io = io_mode::direct;
 };
 
 }  // namespace blake3pp::async

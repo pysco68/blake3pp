@@ -133,7 +133,7 @@ async::io_context_options tight() {
   return {.window_bytes = 64 * 1024,
           .queue_depth = 2,
           .windows = 2,
-          .direct_io = false};
+          .io = blake3pp::io_mode::buffered};
 }
 
 }  // namespace
@@ -192,9 +192,9 @@ static_assert(!std::is_constructible_v<async::many_files_options,
 [[maybe_unused]] constexpr async::io_context_options context_order{
     .window_bytes = 1 << 20,
     .queue_depth = 4,
-    .direct_io = false,
-    .offload_submit = false,
-    .ioring = false};
+    .io = blake3pp::io_mode::buffered,
+    .submit = blake3pp::submit_mode::immediate,
+    .windows_api = blake3pp::windows_engine::iocp};
 
 TEST_CASE("a file hashes to the same digest through the async API") {
   const auto content = pattern(3 * 64 * 1024 + 501, 11);
@@ -913,12 +913,12 @@ TEST_CASE("arena_bytes sizes the window count") {
   async::io_context by_bytes({.window_bytes = 64 * 1024,
                               .queue_depth = 2,
                               .arena_bytes = 8 * 64 * 1024,
-                              .direct_io = false});
+                              .io = blake3pp::io_mode::buffered});
   CHECK(by_bytes.windows() == 8);
   async::io_context floor({.window_bytes = 64 * 1024,
                            .queue_depth = 4,
                            .arena_bytes = 64 * 1024,
-                           .direct_io = false});
+                           .io = blake3pp::io_mode::buffered});
   CHECK(floor.windows() == 4);  // never fewer than the queue depth
 }
 
@@ -1076,7 +1076,7 @@ TEST_CASE("the async digest matches the blocking one over many sizes") {
   async::io_context ctx({.window_bytes = 64 * 1024,
                          .queue_depth = 4,
                          .windows = 4,
-                         .direct_io = false});
+                         .io = blake3pp::io_mode::buffered});
   auto sched = blake3pp::get_parallel_scheduler();
 
   for (const std::size_t len : {std::size_t{1}, std::size_t{1024},

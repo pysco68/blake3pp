@@ -61,7 +61,7 @@ struct file_writer_options {
   // same role is played by SetEndOfFile. finish() trims the file back to
   // the bytes actually written.
   std::uint64_t preallocate_bytes = 0;
-  // See file_write_options::waive_zero_fill (io.hpp).
+  // See file_write_options::allocation (io.hpp).
   bool waive_zero_fill = false;
 };
 

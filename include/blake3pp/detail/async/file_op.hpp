@@ -72,7 +72,7 @@ class update_file_op final : public pipeline_node {
         h_(&h),
         path_(std::move(path)),
         sched_(std::move(sched)),
-        direct_io_(opts.direct_io),
+        direct_io_(opts.io == io_mode::direct),
         tracer_(tracer),
         file_index_(file_index),
         rcvr_(std::move(r)) {}
@@ -88,7 +88,7 @@ class update_file_op final : public pipeline_node {
         h_(&*own_h_),
         path_(std::move(path)),
         sched_(std::move(sched)),
-        direct_io_(opts.direct_io),
+        direct_io_(opts.io == io_mode::direct),
         tracer_(tracer),
         file_index_(file_index),
         rcvr_(std::move(r)) {}
@@ -144,7 +144,7 @@ class update_file_op final : public pipeline_node {
       const io_context_options& cfg = ctx_->options();
       plan_ = blake3pp::detail::plan_pipeline(
           h_->count(), cfg.window_bytes, cfg.queue_depth,
-          cfg.direct_io && direct_io_,
+          cfg.io == io_mode::direct && direct_io_,
           size_ec ? 0 : static_cast<std::uint64_t>(size));
       file_.emplace(ctx_->driver(), path_, plan_.direct_io);
       scope_.emplace(*h_, ctx_->host(), *file_, sched_, plan_,

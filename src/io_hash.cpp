@@ -20,7 +20,7 @@ detail::pipeline_plan detail::plan_file(const std::filesystem::path& path,
   std::error_code size_ec;
   const std::uintmax_t size = std::filesystem::file_size(path, size_ec);
   return plan_pipeline(count, opts.window_bytes, opts.queue_depth,
-                       opts.direct_io,
+                       opts.io == io_mode::direct,
                        size_ec ? 0 : static_cast<std::uint64_t>(size),
                        read_plan_budget_bytes(std::thread::hardware_concurrency(),
                                               opts.window_bytes));
@@ -34,7 +34,7 @@ void update_file(hasher& h, const std::filesystem::path& path,
   std::error_code size_ec;
   const std::uintmax_t size = std::filesystem::file_size(path, size_ec);
   const bool direct_io =
-      opts.direct_io &&
+      opts.io == io_mode::direct &&
       detail::direct_io_worthwhile(size_ec ? 0 : static_cast<std::uint64_t>(size));
   detail::file_reader reader(path, {.window_bytes = opts.window_bytes,
                                     .queue_depth = opts.queue_depth,
@@ -98,7 +98,7 @@ file_io_probe probe_file_io(const std::filesystem::path& path,
           .window_bytes = plan.window_bytes,
           .reads_in_flight = plan.reads_in_flight,
           .windows = plan.windows,
-          .direct_io = plan.direct_io,
+          .io = plan.direct_io ? io_mode::direct : io_mode::buffered,
           .backend = std::string(file.name())};
 }
 
