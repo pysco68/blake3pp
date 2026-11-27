@@ -40,8 +40,8 @@
 /// the parts meant to stay.
 ///
 /// LIFETIMES. A started operation must not outlive its context, its
-/// scheduler or (for async_update_file) its hasher and path, and a
-/// context with a started, uncompleted operation must not be destroyed.
+/// scheduler or (for async_update_file) its hasher, and a context with a
+/// started, uncompleted operation must not be destroyed.
 /// The hasher an async_update_file names is the operation's alone until
 /// it completes.
 

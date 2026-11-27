@@ -676,7 +676,8 @@ write_report write_file(const std::filesystem::path& path, std::uint64_t size,
 /// buffer, zero included, ends the file. It may throw, as in the
 /// length-taking form above.
 /// @param path  The file to create or truncate.
-/// @param fill  The generator; its return value is the file's length.
+/// @param fill  The generator; returns the bytes it produced into each
+///              window, and a short fill ends the file.
 /// @param opts  The geometry.
 /// @return The bytes written and the mechanism that carried them.
 /// @throws std::system_error on I/O failure.
@@ -716,7 +717,8 @@ write_report write_file(const std::filesystem::path& path, std::uint64_t size,
 
 /// write_file() of a generator-decided length, reporting failure through ec.
 /// @param path  The file to create or truncate.
-/// @param fill  The generator; its return value is the file's length.
+/// @param fill  The generator; returns the bytes it produced into each
+///              window, and a short fill ends the file.
 /// @param ec    Cleared on success; the I/O error otherwise.
 /// @param opts  The geometry.
 /// @return What was written; `bytes` is 0 and `backend` empty when ec is
