@@ -13,9 +13,7 @@
 
 namespace blake3pp {
 
-namespace kern {
-struct kernel_ops;
-}
+struct kernel_ops;  // <blake3pp/kernel.hpp>
 
 /// The instruction-set variants a binary may carry.
 ///
@@ -122,7 +120,7 @@ bool run_trap_probes() noexcept;
 namespace detail {
 // Maps an arch to its kernel table; unavailable variants fall back to the
 // best available one. Never returns null.
-[[nodiscard]] const kern::kernel_ops* resolve(arch a) noexcept;
+[[nodiscard]] const kernel_ops* resolve(arch a) noexcept;
 }
 
 }  // namespace blake3pp

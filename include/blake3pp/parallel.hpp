@@ -267,18 +267,19 @@ template <stack_budget Budget, class Scheduler>
 // so none of them can hijack a core overload (an arch enum or a
 // string_view in the scheduler's position fails to match).
 
-/// Expert: multi-core hash on a caller-supplied kernel table, the same
-/// seam hasher's expert constructor exposes.
+/// Multi-core hash on a kernel table of the caller's
+/// (<blake3pp/kernel.hpp>), as hasher(const kernel_ops&) takes one.
 /// @tparam Budget     What its part table may take; see stack_budget.
 /// @tparam Scheduler  Any std::execution-style scheduler.
-/// @param input  Any length.
-/// @param sched  Where the subtree reductions run.
-/// @param ops    The kernel table; must outlive the call.
+/// @param input    Any length.
+/// @param sched    Where the subtree reductions run.
+/// @param kernels  The table; it must outlive the call.
+/// @throws std::invalid_argument if the table is malformed.
 template <stack_budget Budget = default_stack_budget, class Scheduler>
   requires ex::scheduler<std::remove_cvref_t<Scheduler>>
 [[nodiscard]] digest hash(std::span<const std::byte> input, Scheduler&& sched,
-                          const kern::kernel_ops* ops) {
-  hasher h{ops};
+                          const kernel_ops& kernels) {
+  hasher h{kernels};
   return detail::hash_into<Budget>(h, input, std::forward<Scheduler>(sched));
 }
 
@@ -303,8 +304,8 @@ template <stack_budget Budget = default_stack_budget, class Scheduler>
   requires ex::scheduler<std::remove_cvref_t<Scheduler>>
 [[nodiscard]] digest hash(std::span<const std::byte> input, Scheduler&& sched,
                           arch a = arch::auto_detect) {
-  return hash<Budget>(input, std::forward<Scheduler>(sched),
-                      detail::resolve(a));
+  hasher h{a};
+  return detail::hash_into<Budget>(h, input, std::forward<Scheduler>(sched));
 }
 
 /// Multi-core one-shot hash of a string's bytes.

@@ -110,7 +110,7 @@ file_io_probe probe_file_io(const std::filesystem::path& path,
 
 digest hash_file(const std::filesystem::path& path,
                  const hash_file_options& opts) {
-  hasher h = detail::make_hasher(opts.mode, detail::resolve(opts.a));
+  hasher h = detail::make_hasher(opts.mode, opts.a);
   update_file(h, path, opts);
   return h.finalize();
 }

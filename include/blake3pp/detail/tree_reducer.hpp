@@ -55,7 +55,7 @@ class tree_reducer {
 
   // The key, flags and kernels are the destination hasher's:
   // resolve(h.selected_arch()), h.key_words(), h.mode_flags().
-  tree_reducer(const kern::kernel_ops* ops,
+  tree_reducer(const kernel_ops* ops,
                std::span<const std::uint32_t, 8> key, std::uint32_t base_flags,
                std::span<node> storage) noexcept
       : ops_(ops), base_flags_(base_flags), storage_(storage) {
@@ -183,7 +183,7 @@ class tree_reducer {
   }
 
  private:
-  const kern::kernel_ops* ops_;
+  const kernel_ops* ops_;
   cv_type key_;
   std::uint32_t base_flags_;
   std::span<node> storage_;
@@ -222,7 +222,7 @@ struct cv_run {
 // Pool-side and provider-free: it runs on whichever agent finished the
 // bulk, and the driver only inserts what it produced.
 [[nodiscard]] inline std::size_t fold_aligned_runs(
-    const kern::kernel_ops* ops, std::span<const std::uint32_t, 8> key,
+    const kernel_ops* ops, std::span<const std::uint32_t, 8> key,
     std::uint32_t base_flags, const cv_run& run,
     std::span<tree_reducer::node> out) {
   assert(run.last <= run.cvs.size());

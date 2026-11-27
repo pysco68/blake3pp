@@ -59,7 +59,8 @@ SELECT = """
 # src/diagnosis.cpp reads driver_stats and nothing else, so it needs no
 # execution provider. Its declarations are in the public trace.hpp, and
 # without it each would be a link error.
-SUPPORT = ["src/blake3pp.cpp", "src/dispatch/dispatch.cpp",
+SUPPORT = ["src/blake3pp.cpp", "src/kernel_check.cpp",
+           "src/dispatch/dispatch.cpp",
            "src/dispatch/cpu_detect_x86.cpp", "src/diagnosis.cpp",
            "src/io/file_reader.cpp", "src/io/file_writer.cpp",
            "src/io/io_engines.cpp", "src/io/stream_reader.cpp",
@@ -70,7 +71,7 @@ SUPPORT = ["src/blake3pp.cpp", "src/dispatch/dispatch.cpp",
            "src/io/io_driver.cpp", "src/io_hash.cpp", "src/trace.cpp"]
 PUBLIC = ["include/blake3pp/detail/contract.hpp",
           "include/blake3pp/dispatch.hpp", "include/blake3pp/core.hpp",
-          "include/blake3pp/trace.hpp",
+          "include/blake3pp/kernel.hpp", "include/blake3pp/trace.hpp",
           "include/blake3pp/detail/current_cpu.hpp",
           "include/blake3pp/detail/drivers/driver.hpp",
           "include/blake3pp/detail/drivers/io_driver.hpp",

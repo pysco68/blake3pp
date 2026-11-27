@@ -239,7 +239,7 @@ template <stack_budget Budget = default_stack_budget, class Scheduler>
 [[nodiscard]] digest hash_file(const std::filesystem::path& path,
                                Scheduler&& sched,
                                const hash_file_options& opts = {}) {
-  hasher h = detail::make_hasher(opts.mode, detail::resolve(opts.a));
+  hasher h = detail::make_hasher(opts.mode, opts.a);
   update_file<Budget>(h, path, std::forward<Scheduler>(sched), opts);
   return h.finalize();
 }

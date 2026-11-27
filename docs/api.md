@@ -490,7 +490,8 @@ assert(blake3pp::available_arches().front() == blake3pp::best_available());
 
 Requesting a variant the CPU cannot run is not an error: dispatch falls
 back to the best available one, and `is_available()` answers the question
-beforehand.
+beforehand. To run on kernels of your own, see
+[Kernels of your own](#kernels-of-your-own).
 
 The build configuration is introspectable too, which is what a
 diagnostics banner or a bug report needs:
@@ -594,15 +595,145 @@ Nothing else in the library reports failure on valid input: a variant the
 CPU cannot run falls back to one it can, and malformed hex counts as no
 match. What remains are broken preconditions, which throw in every build
 rather than return: `push_subtree_cv()` (below), `to_hex()` into a span
-too small for the digest, and the expert reducer seams.
+too small for the digest, a malformed kernel table (below), and the
+expert reducer seams.
 
 ## Expert seams
 
+### Kernels of your own
+
+Every hash the library computes runs on four compression functions held
+in one table, `blake3pp::kernel_ops` (`<blake3pp/kernel.hpp>`). Each
+built-in variant is such a table. A table of your own runs the whole
+library on your functions: the chunk and tree logic, the CV stack, the
+parallel engine and the file pipeline call the kernels through the table
+and nothing else.
+
+| function | computes |
+|---|---|
+| `compress_in_place` | one compression, keeping the eight-word chaining value |
+| `compress_xof` | one compression's full 64 bytes, the extended-output primitive |
+| `xof_many` | consecutive output blocks of one root node |
+| `hash_many` | many inputs of whole blocks each to their chaining values: the SIMD workhorse |
+
+The usual case is one fast function and the library's others. Start
+from a built-in table and replace what you have. This wraps upstream
+BLAKE3's AVX2 `hash_many`, whose flag arguments are one byte wide:
+
+```cpp
+#include <blake3pp/core.hpp>
+#include <blake3pp/kernel.hpp>
+
+extern "C" void blake3_hash_many_avx2(
+    const std::uint8_t* const* inputs, std::size_t num_inputs,
+    std::size_t blocks, const std::uint32_t key[8], std::uint64_t counter,
+    bool increment_counter, std::uint8_t flags, std::uint8_t flags_start,
+    std::uint8_t flags_end, std::uint8_t* out);
+
+void upstream_hash_many(const std::uint8_t* const* inputs, std::size_t n,
+                        std::size_t blocks, const std::uint32_t key[8],
+                        std::uint64_t counter, bool increment_counter,
+                        std::uint32_t flags, std::uint32_t flags_start,
+                        std::uint32_t flags_end, std::uint8_t* out) noexcept {
+  blake3_hash_many_avx2(inputs, n, blocks, key, counter, increment_counter,
+                        static_cast<std::uint8_t>(flags),
+                        static_cast<std::uint8_t>(flags_start),
+                        static_cast<std::uint8_t>(flags_end), out);
+}
+
+// The AVX2 table with upstream's hash_many, where the CPU has AVX2; the
+// best built-in table otherwise.
+const blake3pp::kernel_ops upstream = [] {
+  blake3pp::kernel_ops k = blake3pp::builtin_kernel(blake3pp::arch::avx2);
+  if (blake3pp::is_available(blake3pp::arch::avx2)) {
+    k.hash_many = &upstream_hash_many;
+  }
+  return k;
+}();
+
+blake3pp::digest hash_upstream(std::span<const std::byte> input) {
+  if (const blake3pp::kernel_check c = blake3pp::check_kernel(upstream); !c) {
+    throw std::runtime_error("kernel rejected: " + c.failure);
+  }
+  blake3pp::hasher h{upstream};
+  h.update(input);
+  return h.finalize();
+}
+```
+
+`builtin_kernel(a)` falls back to the best usable variant, as
+`hasher(arch)` does, so install a function that needs an instruction set
+only where `is_available()` says the CPU has it. `bench/throughput.cpp` does this for
+upstream's AVX2, AVX-512 and NEON kernels, which is how its reference
+rows run through this pipeline.
+
+**The contract.** `<blake3pp/kernel.hpp>` documents each function's
+arguments; the reference has it in full. The points a kernel most often
+gets wrong:
+
+- **Counters are 64 bits.** `hash_many` input `i` uses `counter + i` when
+  `increment_counter` is set, `xof_many` block `i` uses `counter + i`, and
+  both must carry into the high word: a run can cross 2^32.
+- **`hash_many` has two shapes.** Whole chunks: 16 blocks, the chunk flags
+  as start and end, the counter stepping. Parents: one block, the parent
+  flag, the counter fixed at 0. One call carries at most
+  `2 * max_simd_degree()` inputs.
+- **No alignment.** Input pointers point anywhere in the caller's buffer.
+- **No shared state.** The parallel engine calls the same function from
+  several threads at once.
+- **`noexcept`, and nothing kept.** A kernel must not throw, and must not
+  hold on to a pointer after it returns.
+- **`simd_degree`** is the width `hash_many` is fastest at: a power of
+  two from 1 to `max_simd_degree()`, which the library was built with
+  (`BLAKE3PP_MAX_SIMD_DEGREE`) and which sizes its staging buffers.
+- **`variant`** is what `hasher::selected_arch()` reports for a hasher on
+  the table. Name the variant whose instructions your code needs.
+
+**Checking a kernel.** `check_kernel(table)` runs the table against the
+built-in scalar kernel and returns the first difference, naming the
+function and its arguments:
+
+- every block length, counters on both sides of 2^32, and flag sets in
+  which every flag appears;
+- `xof_many` and `hash_many` at every count up to the limits above, in
+  both shapes and every mode;
+- inputs at every address offset from a 64-byte boundary;
+- 64 guard bytes after every output, chaining values included, so a
+  kernel that writes past its output fails too;
+- whole messages through a hasher on the table, plain, keyed and derived
+  (a long context included), with extended output, across the chunk and
+  batch boundaries.
+
+It hashes some tens of megabytes, so call it at setup or in a test. The
+library's test suite runs every built-in variant through it. Passing is
+evidence, not proof: these are the cases the built-in variants are held
+to. A read past an input is not detected, and a kernel that strays
+further out of bounds can crash the check rather than fail it; run it in
+a sanitizer build to catch both.
+
+**Where a table goes in.** `hasher{table}`, `hasher::keyed(key, table)`,
+`hasher::derive_key(context, table)` and the multi-core
+`hash(input, sched, table)`. Each checks the table's shape and throws
+`std::invalid_argument` when a function pointer is null, `variant` is
+`arch::auto_detect` or `simd_degree` is not a power of two from 1 to
+`max_simd_degree()`. The table must stay alive and unchanged while any
+hasher made from it, a copy of one, or an `output_reader` from one is in
+use.
+
+**Stability.** Fields are only ever appended. Fill a table by copying a
+built-in one, as above, or with designated initializers, and an added
+field keeps your code compiling. A change to an existing function's
+signature is a breaking change.
+
+Kernels in assembly are invisible to MemorySanitizer: under it, mark
+their output initialized (`__msan_unpoison`), as `bench/throughput.cpp`
+does, or every byte downstream reads as poisoned.
+
+### External subtrees
+
 For engines that compute subtrees externally — custom pipelines, the I/O
 layer itself — `hasher::push_subtree_cv()` absorbs an externally-computed
-subtree chaining value, and `hasher` and the parallel `hash()` accept a
-caller-supplied kernel table. That seam is how the benchmark plugs
-upstream's hand-written assembly into this pipeline.
+subtree chaining value.
 
 Its preconditions are the ones a caller cannot be trusted with, so the
 three that can be checked are checked in every build and throw

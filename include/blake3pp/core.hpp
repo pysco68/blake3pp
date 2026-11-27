@@ -182,7 +182,7 @@ class output_reader {
     block_offset_ = static_cast<std::uint8_t>(offset % block_bytes);
   }
 
-  const kern::kernel_ops* ops_ = nullptr;
+  const kernel_ops* ops_ = nullptr;
   std::array<std::uint32_t, 8> input_cv_ = {};
   std::array<std::uint8_t, 64> block_ = {};
   std::uint32_t block_len_ = 0;
@@ -211,7 +211,7 @@ class hasher;
 namespace detail {
 // The kernel table a hasher runs on, for the engines that compress on its
 // behalf; not public API.
-[[nodiscard]] const kern::kernel_ops* kernels(const hasher& h) noexcept;
+[[nodiscard]] const kernel_ops* kernels(const hasher& h) noexcept;
 }  // namespace detail
 
 /// The incremental BLAKE3 hasher: plain, keyed (MAC/PRF) or key-derivation
@@ -240,24 +240,28 @@ class hasher {
   ///           best available (see selected_arch()).
   explicit hasher(arch a) noexcept;
 
-  /// Expert: a hasher running on a caller-supplied kernel table.
-  ///
-  /// This is how external kernels (hand-written assembly, for instance)
-  /// plug into the dispatch seam for comparison; see bench/throughput.cpp.
-  /// @param custom_ops  The kernel table; must outlive the hasher.
-  explicit hasher(const kern::kernel_ops* custom_ops) noexcept;
+  /// A hasher running on a kernel table of the caller's
+  /// (<blake3pp/kernel.hpp>).
+  /// @param kernels  The table; it must stay alive and unchanged while
+  ///                 the hasher, a copy of it or an output_reader from
+  ///                 it is in use.
+  /// @throws std::invalid_argument if the table is malformed: a function
+  ///         pointer is null, variant is arch::auto_detect, or
+  ///         simd_degree is not a power of two in [1, max_simd_degree()].
+  explicit hasher(const kernel_ops& kernels);
 
   /// A hasher in keyed mode: BLAKE3's MAC/PRF, its replacement for HMAC.
   /// @param key  Exactly key_size bytes, enforced by the span extent.
   /// @param a    The variant to run on.
   [[nodiscard]] static hasher keyed(std::span<const std::byte, key_size> key,
                                     arch a = arch::auto_detect) noexcept;
-  /// Keyed mode on a caller-supplied kernel table (see the expert
-  /// constructor).
-  /// @param key  Exactly key_size bytes.
-  /// @param ops  The kernel table; must outlive the hasher.
+  /// Keyed mode on a kernel table of the caller's, as for
+  /// hasher(const kernel_ops&).
+  /// @param key      Exactly key_size bytes.
+  /// @param kernels  The table, with the constructor's lifetime rule.
+  /// @throws std::invalid_argument if the table is malformed.
   [[nodiscard]] static hasher keyed(std::span<const std::byte, key_size> key,
-                                    const kern::kernel_ops* ops) noexcept;
+                                    const kernel_ops& kernels);
 
   /// A hasher in key-derivation mode: the input is the key material, and
   /// the output is a subkey bound to context.
@@ -268,12 +272,13 @@ class hasher {
   /// @param a        The variant to run on.
   [[nodiscard]] static hasher derive_key(std::string_view context,
                                          arch a = arch::auto_detect) noexcept;
-  /// Key-derivation mode on a caller-supplied kernel table (see the expert
-  /// constructor).
+  /// Key-derivation mode on a kernel table of the caller's, as for
+  /// hasher(const kernel_ops&).
   /// @param context  The domain-separation string.
-  /// @param ops      The kernel table; must outlive the hasher.
+  /// @param kernels  The table, with the constructor's lifetime rule.
+  /// @throws std::invalid_argument if the table is malformed.
   [[nodiscard]] static hasher derive_key(std::string_view context,
-                                         const kern::kernel_ops* ops) noexcept;
+                                         const kernel_ops& kernels);
 
   /// Absorbs the next bytes of the message.
   /// @param input  Any length, including zero.
@@ -380,9 +385,11 @@ class hasher {
   }
 
  private:
-  friend const kern::kernel_ops* detail::kernels(const hasher& h) noexcept;
-  hasher(const kern::kernel_ops* ops, std::span<const std::uint32_t, 8> key,
+  friend const kernel_ops* detail::kernels(const hasher& h) noexcept;
+  hasher(const kernel_ops* ops, std::span<const std::uint32_t, 8> key,
          std::uint32_t base_flags) noexcept;
+  static hasher derive_key_on(std::string_view context,
+                              const kernel_ops* ops) noexcept;
 
   void push_cv(std::span<const std::uint32_t, 8> cv,
                std::uint64_t total_chunks,
@@ -390,7 +397,7 @@ class hasher {
   void close_full_chunk() noexcept;
   void resume_held() noexcept;
 
-  const kern::kernel_ops* ops_;
+  const kernel_ops* ops_;
   std::array<std::uint32_t, 8> key_words_;
   std::uint32_t base_flags_;
   detail::chunk_state chunk_;
@@ -408,7 +415,7 @@ class hasher {
   std::array<std::uint32_t, 8> right_cv_;
 };
 
-inline const kern::kernel_ops* detail::kernels(const hasher& h) noexcept {
+inline const kernel_ops* detail::kernels(const hasher& h) noexcept {
   return h.ops_;
 }
 
@@ -447,7 +454,7 @@ namespace detail {
 // the given kernel table, key schedule and mode flags (take them from the
 // destination hasher's key_words() and mode_flags()). Thread-safe and
 // allocation-free; the bridge the parallel engine schedules over.
-void compress_subtree_cv(const kern::kernel_ops* ops, const std::byte* data,
+void compress_subtree_cv(const kernel_ops* ops, const std::byte* data,
                          std::size_t num_chunks, std::uint64_t chunk_counter,
                          std::span<const std::uint32_t, 8> key,
                          std::uint32_t base_flags,
@@ -459,7 +466,7 @@ void compress_subtree_cv(const kern::kernel_ops* ops, const std::byte* data,
 // caller folds them with other parts' so the remaining generations run
 // lanes-wide too. Same contract as compress_subtree_cv otherwise.
 // @pre out_cvs.size() >= simd_degree(ops).
-std::size_t compress_subtree_cvs(const kern::kernel_ops* ops,
+std::size_t compress_subtree_cvs(const kernel_ops* ops,
                                  const std::byte* data, std::size_t num_chunks,
                                  std::uint64_t chunk_counter,
                                  std::span<const std::uint32_t, 8> key,
@@ -468,7 +475,7 @@ std::size_t compress_subtree_cvs(const kern::kernel_ops* ops,
 
 // How many inputs the table hashes per lane-filling hash_many step: 1 for
 // the scalar kernel, the SIMD width otherwise.
-[[nodiscard]] std::size_t simd_degree(const kern::kernel_ops* ops) noexcept;
+[[nodiscard]] std::size_t simd_degree(const kernel_ops* ops) noexcept;
 
 // Reduces cvs.size() chaining values of equal-sized, adjacent subtrees
 // (left to right) to the CV of their common ancestor, one generation at a
@@ -480,7 +487,7 @@ std::size_t compress_subtree_cvs(const kern::kernel_ops* ops,
 //      an odd count would drop the chaining value that had no sibling, for
 //      a digest over fewer subtrees than it was given.
 // @throws std::logic_error if it is not.
-void fold_sibling_cvs(const kern::kernel_ops* ops,
+void fold_sibling_cvs(const kernel_ops* ops,
                       std::span<std::array<std::uint32_t, 8>> cvs,
                       std::span<const std::uint32_t, 8> key,
                       std::uint32_t base_flags,
@@ -492,7 +499,7 @@ void fold_sibling_cvs(const kern::kernel_ops* ops,
 // key_words() and mode_flags()); thread-safe and allocation-free.
 // out_cv may alias left or right: both children are copied into the parent
 // block before anything is written back.
-void parent_cv(const kern::kernel_ops* ops,
+void parent_cv(const kernel_ops* ops,
                std::span<const std::uint32_t, 8> left,
                std::span<const std::uint32_t, 8> right,
                std::span<const std::uint32_t, 8> key,

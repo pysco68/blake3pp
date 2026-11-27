@@ -33,10 +33,10 @@ std::array<std::uint32_t, 8> key_bytes_to_words(
 
 }  // namespace
 
-hasher::hasher(arch a) noexcept : hasher(detail::resolve(a)) {}
+hasher::hasher(arch a) noexcept : hasher(detail::resolve(a), kern::iv, 0) {}
 
-hasher::hasher(const kern::kernel_ops* custom_ops) noexcept
-    : hasher(custom_ops, kern::iv, 0) {}
+hasher::hasher(const kernel_ops& kernels)
+    : hasher(detail::checked_kernels(kernels, "hasher"), kern::iv, 0) {}
 
 hasher::hasher(const kern::kernel_ops* ops,
                std::span<const std::uint32_t, 8> key,
@@ -48,20 +48,28 @@ hasher::hasher(const kern::kernel_ops* ops,
 }
 
 hasher hasher::keyed(std::span<const std::byte, 32> key, arch a) noexcept {
-  return keyed(key, detail::resolve(a));
+  return hasher(detail::resolve(a), key_bytes_to_words(key),
+                kern::flag_keyed_hash);
 }
 
 hasher hasher::keyed(std::span<const std::byte, 32> key,
-                     const kern::kernel_ops* ops) noexcept {
-  return hasher(ops, key_bytes_to_words(key), kern::flag_keyed_hash);
+                     const kernel_ops& kernels) {
+  return hasher(detail::checked_kernels(kernels, "hasher::keyed"),
+                key_bytes_to_words(key), kern::flag_keyed_hash);
 }
 
 hasher hasher::derive_key(std::string_view context, arch a) noexcept {
-  return derive_key(context, detail::resolve(a));
+  return derive_key_on(context, detail::resolve(a));
 }
 
 hasher hasher::derive_key(std::string_view context,
-                          const kern::kernel_ops* ops) noexcept {
+                          const kernel_ops& kernels) {
+  return derive_key_on(
+      context, detail::checked_kernels(kernels, "hasher::derive_key"));
+}
+
+hasher hasher::derive_key_on(std::string_view context,
+                             const kern::kernel_ops* ops) noexcept {
   // Stage 1: hash the context string in DERIVE_KEY_CONTEXT mode...
   hasher ctx(ops, kern::iv, kern::flag_derive_key_context);
   ctx.update(context);

@@ -5,6 +5,7 @@
 #include <limits>
 #include <random>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -14,6 +15,7 @@
 #include <blake3pp/core.hpp>
 #include <blake3pp/detail/exec/ex_compat.hpp>
 #include <blake3pp/dispatch.hpp>
+#include <blake3pp/kernel.hpp>
 #include <blake3pp/parallel.hpp>
 #include "spec_input.hpp"
 #include "execution/bulk_chunk.hpp"
@@ -61,6 +63,22 @@ TEST_SUITE("parallel") {
 // enough to repeat also check the keyed and derive_key ones and the stack
 // budgets, which change the split and must change nothing else. The plain
 // digest is computed once per row.
+// The multi-core hash() takes a table of the caller's as the sequential
+// hasher does: it runs on it, and refuses a malformed one where it
+// enters.
+TEST_CASE("the multi-core hash runs on a table of the caller's") {
+  auto sched = blake3pp::get_parallel_scheduler();
+  const auto input = make_input(3 * 1024 * 1024 + 17);
+  const blake3pp::kernel_ops mine = blake3pp::builtin_kernel();
+  CHECK(blake3pp::hash(std::span<const std::byte>(input), sched, mine) ==
+        blake3pp::hash(std::span<const std::byte>(input)));
+  blake3pp::kernel_ops broken = mine;
+  broken.compress_xof = nullptr;
+  CHECK_THROWS_AS(
+      (void)blake3pp::hash(std::span<const std::byte>(input), sched, broken),
+      std::invalid_argument);
+}
+
 TEST_CASE("the multi-core one-shots match the sequential ones at every size class") {
   auto sched = blake3pp::get_parallel_scheduler();
   const std::size_t win = blake3pp::detail::memory_window_bytes(8u << 20);

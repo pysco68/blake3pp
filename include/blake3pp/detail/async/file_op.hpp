@@ -83,8 +83,7 @@ class update_file_op final : public pipeline_node {
                  Sched sched, const hash_options& opts, Tracer tracer,
                  std::uint32_t file_index, Receiver r)
       : ctx_(&ctx),
-        own_h_(blake3pp::detail::make_hasher(
-            opts.mode, blake3pp::detail::resolve(opts.a))),
+        own_h_(blake3pp::detail::make_hasher(opts.mode, opts.a)),
         h_(&*own_h_),
         path_(std::move(path)),
         sched_(std::move(sched)),

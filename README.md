@@ -254,9 +254,9 @@ The rule behind the split, and which header owns which dependency, is in
   build a `std::string` (`digest::to_hex()` and free `to_hex(bytes)`; the
   span-filling `to_hex_chars()` is the allocation-free form), and the
   checked preconditions of the expert seams (`push_subtree_cv()`,
-  `to_hex(bytes, out)` and the reducer), which throw
-  `std::invalid_argument` or `std::length_error` in every build rather
-  than write a wrong digest. The I/O layer throws `std::system_error`, or
+  `to_hex(bytes, out)`, a kernel table of the caller's and the reducer),
+  which throw `std::invalid_argument` or `std::length_error` in every
+  build rather than write a wrong digest. The I/O layer throws `std::system_error`, or
   reports through the `std::error_code` overloads, which also fold
   allocation failure into an error code. The scheduler-taking parallel
   APIs propagate whatever the execution provider raises, plus
