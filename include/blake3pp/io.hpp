@@ -38,9 +38,12 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <filesystem>
+#include <new>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -290,24 +293,55 @@ inline hasher make_hasher(const hash_mode& mode, arch a) noexcept {
   return hasher{a};
 }
 
-// The body of every std::error_code overload: ec is cleared, then set
-// from the std::system_error the throwing form raises. Anything else
-// escaping the pipeline reads as not_enough_memory: a setup allocation (the
-// buffer ring, the queue), whatever an execution provider raises, or a write
-// generator's own exception, none of which this seam can tell apart. A
-// caller that needs to know takes the throwing form. Value-returning callers
-// get a default-constructed result on failure.
+// An exception thrown by the caller's own callback, on its way out of an
+// error_code overload. Those overloads report the library's failures; what
+// a generator throws is the caller's, and leaves them as it was thrown.
+struct callback_exception {
+  std::exception_ptr inner;
+};
+
+// fill, with whatever it throws carried as a callback_exception. An
+// open-length generator's result is converted to the byte count inside,
+// so a conversion that throws is the generator's too.
+template <class Fill>
+[[nodiscard]] auto passing_exceptions(Fill& fill) noexcept {
+  return [&fill](std::span<std::byte> out, std::uint64_t offset) {
+    try {
+      if constexpr (std::is_void_v<std::invoke_result_t<
+                        Fill&, std::span<std::byte>, std::uint64_t>>) {
+        fill(out, offset);
+      } else {
+        return static_cast<std::size_t>(fill(out, offset));
+      }
+    } catch (...) {
+      throw callback_exception{std::current_exception()};
+    }
+  };
+}
+
+// The body of every std::error_code overload: ec is cleared, then set from
+// what the throwing form raises:
+// - a std::system_error, as its own code;
+// - std::bad_alloc, as errc::not_enough_memory;
+// - a std::logic_error, a broken precondition such as a hasher off the
+//   window grid, as errc::invalid_argument.
+// A callback's exception and anything else, such as an execution
+// provider's own, propagate. Value-returning callers get a
+// default-constructed result on failure.
 template <class F>
-auto with_error_code(std::error_code& ec, F&& fn) noexcept
-    -> std::invoke_result_t<F> {
+auto with_error_code(std::error_code& ec, F&& fn) -> std::invoke_result_t<F> {
   using result = std::invoke_result_t<F>;
   try {
     ec.clear();
     return std::forward<F>(fn)();
+  } catch (const callback_exception& e) {
+    std::rethrow_exception(e.inner);
   } catch (const std::system_error& e) {
     ec = e.code();
-  } catch (...) {
+  } catch (const std::bad_alloc&) {
     ec = std::make_error_code(std::errc::not_enough_memory);
+  } catch (const std::logic_error&) {
+    ec = std::make_error_code(std::errc::invalid_argument);
   }
   if constexpr (!std::is_void_v<result>) {
     return result{};
@@ -369,8 +403,8 @@ void update_file(hasher& h, const std::filesystem::path& path,
 /// instead of throwing.
 /// @param h     The hasher to stream into.
 /// @param path  The file to read.
-/// @param ec    Cleared on success; the I/O error otherwise (allocation
-///              failure at setup reads as not_enough_memory).
+/// @param ec    Cleared on success; the I/O error otherwise, or
+///              errc::not_enough_memory for an allocation failure.
 /// @param opts  The pipeline knobs.
 void update_file(hasher& h, const std::filesystem::path& path,
                  std::error_code& ec,
@@ -735,7 +769,9 @@ write_report write_file(const std::filesystem::path& path, Fill&& fill,
 /// @param path  The file to create or truncate.
 /// @param size  How many bytes to generate.
 /// @param fill  The generator, called per window.
-/// @param ec    Cleared on success; the I/O error otherwise.
+/// @param ec    Cleared on success; the I/O error otherwise, or
+///              errc::not_enough_memory for an allocation failure. What
+///              the generator throws propagates as thrown.
 /// @param opts  The geometry.
 /// @return What was written; `bytes` is 0 and `backend` empty when ec is
 ///         set at setup, otherwise what got out before the failure.
@@ -743,9 +779,9 @@ template <class Fill>
   requires std::invocable<Fill&, std::span<std::byte>, std::uint64_t>
 write_report write_file(const std::filesystem::path& path, std::uint64_t size,
                         Fill&& fill, std::error_code& ec,
-                        const file_write_options& opts = {}) noexcept {
+                        const file_write_options& opts = {}) {
   return detail::with_error_code(ec, [&] {
-    return write_file(path, size, std::forward<Fill>(fill), opts);
+    return write_file(path, size, detail::passing_exceptions(fill), opts);
   });
 }
 
@@ -753,7 +789,9 @@ write_report write_file(const std::filesystem::path& path, std::uint64_t size,
 /// @param path  The file to create or truncate.
 /// @param fill  The generator; returns the bytes it produced into each
 ///              window, and a short fill ends the file.
-/// @param ec    Cleared on success; the I/O error otherwise.
+/// @param ec    Cleared on success; the I/O error otherwise, or
+///              errc::not_enough_memory for an allocation failure. What
+///              the generator throws propagates as thrown.
 /// @param opts  The geometry.
 /// @return What was written; `bytes` is 0 and `backend` empty when ec is
 ///         set at setup, otherwise what got out before the failure.
@@ -764,9 +802,10 @@ template <class Fill>
                std::size_t>
 write_report write_file(const std::filesystem::path& path, Fill&& fill,
                         std::error_code& ec,
-                        const file_write_options& opts = {}) noexcept {
-  return detail::with_error_code(
-      ec, [&] { return write_file(path, std::forward<Fill>(fill), opts); });
+                        const file_write_options& opts = {}) {
+  return detail::with_error_code(ec, [&] {
+    return write_file(path, detail::passing_exceptions(fill), opts);
+  });
 }
 
 /// One-shot digest of a file: a hasher shaped by opts (SIMD variant, and
@@ -780,7 +819,8 @@ write_report write_file(const std::filesystem::path& path, Fill&& fill,
 /// One-shot digest of a file, reporting failure through ec instead of
 /// throwing.
 /// @param path  The file to hash.
-/// @param ec    Cleared on success; the I/O error otherwise.
+/// @param ec    Cleared on success; the I/O error otherwise, or
+///              errc::not_enough_memory for an allocation failure.
 /// @param opts  The hasher's variant and mode, and the pipeline knobs.
 /// @return The digest, or an all-zero digest when ec is set.
 [[nodiscard]] digest hash_file(const std::filesystem::path& path,
@@ -820,7 +860,7 @@ void update_file(hasher& h, const P& path, const file_io_options& opts = {}) {
 /// @param opts  The pipeline knobs.
 template <detail::foreign_path P>
 void update_file(hasher& h, const P& path, std::error_code& ec,
-                 const file_io_options& opts = {}) noexcept {
+                 const file_io_options& opts = {}) {
   // The path conversion allocates, so it belongs inside the guard too.
   detail::with_error_code(ec, [&] {
     update_file(h, std::filesystem::path(path.native()), opts);
@@ -843,7 +883,7 @@ template <detail::foreign_path P>
 /// @return The digest, or an all-zero digest when ec is set.
 template <detail::foreign_path P>
 [[nodiscard]] digest hash_file(const P& path, std::error_code& ec,
-                               const hash_file_options& opts = {}) noexcept {
+                               const hash_file_options& opts = {}) {
   return detail::with_error_code(ec, [&] {
     return hash_file(std::filesystem::path(path.native()), opts);
   });
@@ -864,8 +904,7 @@ template <detail::foreign_path P>
 /// @param opts  The pipeline knobs update_file() would be given.
 template <detail::foreign_path P>
 [[nodiscard]] file_io_probe probe_file_io(
-    const P& path, std::error_code& ec,
-    const file_io_options& opts = {}) noexcept {
+    const P& path, std::error_code& ec, const file_io_options& opts = {}) {
   return detail::with_error_code(ec, [&] {
     return probe_file_io(std::filesystem::path(path.native()), opts);
   });
@@ -911,11 +950,11 @@ template <detail::foreign_path P, class Fill>
   requires std::invocable<Fill&, std::span<std::byte>, std::uint64_t>
 write_report write_file(const P& path, std::uint64_t size, Fill&& fill,
                         std::error_code& ec,
-                        const file_write_options& opts = {}) noexcept {
+                        const file_write_options& opts = {}) {
   // The path conversion allocates, so it belongs inside the guard too.
   return detail::with_error_code(ec, [&] {
     return write_file(std::filesystem::path(path.native()), size,
-                      std::forward<Fill>(fill), opts);
+                      detail::passing_exceptions(fill), opts);
   });
 }
 
@@ -932,10 +971,10 @@ template <detail::foreign_path P, class Fill>
                std::invoke_result_t<Fill&, std::span<std::byte>, std::uint64_t>,
                std::size_t>
 write_report write_file(const P& path, Fill&& fill, std::error_code& ec,
-                        const file_write_options& opts = {}) noexcept {
+                        const file_write_options& opts = {}) {
   return detail::with_error_code(ec, [&] {
     return write_file(std::filesystem::path(path.native()),
-                      std::forward<Fill>(fill), opts);
+                      detail::passing_exceptions(fill), opts);
   });
 }
 

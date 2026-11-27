@@ -1810,6 +1810,12 @@ TEST_CASE("a hasher off the window grid cannot be streamed into") {
   CHECK_THROWS_AS(
       blake3pp::update_stream(h, p.r, blake3pp::get_parallel_scheduler()),
       std::logic_error);
+  // A broken precondition, which the error_code form reports as one.
+  std::error_code ec;
+  const blake3pp::stream_report r =
+      blake3pp::update_stream(h, p.r, blake3pp::get_parallel_scheduler(), ec);
+  CHECK(ec == std::errc::invalid_argument);
+  CHECK(r.bytes == 0);
   p.close_write();
   p.close_read();
 }

@@ -589,7 +589,25 @@ parameter.
 
 Every I/O entry point has a throwing form and a `std::error_code` form,
 mirroring the standard library, so a caller branches or catches as it
-prefers.
+prefers. The `std::error_code` form reports the library's own failures:
+
+| failure | `ec` |
+|---|---|
+| I/O | the operating system's error |
+| allocation | `errc::not_enough_memory` |
+| a broken precondition, such as a hasher part-way through a chunk handed to a scheduler form | `errc::invalid_argument` |
+| a stop | `errc::operation_canceled` |
+
+What the caller's own code throws is not the library's to report: a
+`write_file()` generator's exception propagates as thrown, whatever its
+type, also from the `std::error_code` forms. An execution provider's
+exception propagates as thrown too, except a `std::system_error`,
+`std::bad_alloc` or `std::logic_error` of its own, which the forms cannot
+tell from the library's and map the same way. A foreign path type's
+`native()` is the caller's code as well, and what it throws is treated
+as a provider's. The forms that run none of the three, the sequential
+`update_file()`, `hash_file()` and `probe_file_io()` on a
+`std::filesystem::path`, are `noexcept`.
 
 Nothing else in the library reports failure on valid input: a variant the
 CPU cannot run falls back to one it can, and malformed hex counts as no

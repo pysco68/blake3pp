@@ -423,17 +423,17 @@ TEST_CASE("a write generator's exception comes back out of write_file") {
     // bytes nobody produced is what this must never do.
     CHECK(size_of(out.path) <= size);
   }
-  // The error_code form cannot tell a generator's exception from the other
-  // things that escape a pipeline, and says so by reporting one.
+  // The error_code form too: the generator's exception is the caller's,
+  // and comes back as it was thrown.
   {
     const temp_path out;
     std::error_code ec;
     auto fill = [](std::span<std::byte>, std::uint64_t) -> void {
       throw std::runtime_error("no");
     };
-    blake3pp::write_file(out.path, size, fill, sched, ec,
-                         {.window_bytes = win});
-    CHECK(ec);
+    CHECK_THROWS_AS(blake3pp::write_file(out.path, size, fill, sched, ec,
+                                         {.window_bytes = win}),
+                    std::runtime_error);
   }
 }
 

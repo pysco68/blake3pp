@@ -17,6 +17,7 @@
 #include <ostream>
 #include <span>
 #include <string>
+#include <stdexcept>
 #include <string_view>
 #include <system_error>
 #include <thread>
@@ -1820,6 +1821,106 @@ TEST_CASE("foreign path-like types write and probe files") {
 // designated spelling compiles for reading, hashing and writing alike;
 // io_context_options follows it too (tests/async_io.cpp). Compiling is
 // the check.
+// What a generator throws is the caller's: the error_code forms let it
+// through as it was thrown, whatever its type, rather than map it to a
+// code. A bad_alloc and a logic_error are the cases a mapping by type
+// would have caught.
+TEST_CASE("the error_code write forms let a generator's exception through") {
+  struct generator_failed {
+    int code;
+  };
+  constexpr std::uint64_t size = 3 * 64 * 1024 + 5;
+  auto sched = blake3pp::get_parallel_scheduler();
+  const b3test::temp_path out;
+  const fake_boost_path bp{out.path.native()};
+  const auto throws = [](auto exception) {
+    return [exception](std::span<std::byte>, std::uint64_t) {
+      throw exception;
+    };
+  };
+  const auto throws_bounded = [](auto exception) {
+    return [exception](std::span<std::byte>, std::uint64_t) -> std::size_t {
+      throw exception;
+    };
+  };
+  std::error_code ec = std::make_error_code(std::errc::io_error);
+
+  CHECK_THROWS_AS(
+      blake3pp::write_file(out.path, size, throws(generator_failed{7}), ec),
+      generator_failed);
+  CHECK_THROWS_AS(blake3pp::write_file(out.path,
+                                       throws_bounded(generator_failed{7}), ec),
+                  generator_failed);
+  CHECK_THROWS_AS(blake3pp::write_file(out.path, size,
+                                       throws(generator_failed{7}), sched, ec),
+                  generator_failed);
+  CHECK_THROWS_AS(
+      blake3pp::write_file(bp, size, throws(generator_failed{7}), ec),
+      generator_failed);
+  CHECK_THROWS_AS(
+      blake3pp::write_file(bp, throws_bounded(generator_failed{7}), ec),
+      generator_failed);
+  CHECK_THROWS_AS(
+      blake3pp::write_file(bp, size, throws(generator_failed{7}), sched, ec),
+      generator_failed);
+  CHECK_THROWS_AS(
+      blake3pp::write_file(out.path, size, throws(std::out_of_range("gen")),
+                           ec),
+      std::out_of_range);
+  CHECK_THROWS_AS(blake3pp::write_file(out.path, size,
+                                       throws(std::bad_alloc()), sched, ec),
+                  std::bad_alloc);
+
+  // A system_error of the generator's keeps its code, and ec is left
+  // cleared.
+  ec = std::make_error_code(std::errc::io_error);
+  try {
+    blake3pp::write_file(
+        out.path, size,
+        throws(std::system_error(
+            std::make_error_code(std::errc::no_space_on_device))),
+        ec);
+    FAIL("the generator's system_error did not propagate");
+  } catch (const std::system_error& e) {
+    CHECK(e.code() == std::errc::no_space_on_device);
+  }
+  CHECK(!ec);
+
+  // An open-length generator's result whose conversion to the byte count
+  // throws is the generator's too.
+  struct throwing_count {
+    explicit(false) operator std::size_t() const {
+      throw std::length_error("count");
+    }
+  };
+  const auto proxy = [](std::span<std::byte>, std::uint64_t) {
+    return throwing_count{};
+  };
+  CHECK_THROWS_AS(blake3pp::write_file(out.path, proxy, ec),
+                  std::length_error);
+}
+
+// A foreign path's native() is the caller's code: what it throws leaves
+// the error_code forms, which are no longer noexcept for that reason,
+// unless it is one of the types they map.
+TEST_CASE("a foreign path whose native() throws propagates from the ec forms") {
+  struct refusing_path {
+    const std::filesystem::path::string_type& native() const {
+      throw std::runtime_error("no native form");
+    }
+  };
+  const refusing_path p;
+  blake3pp::hasher h;
+  std::error_code ec;
+  CHECK_THROWS_AS(blake3pp::update_file(h, p, ec), std::runtime_error);
+  CHECK_THROWS_AS((void)blake3pp::hash_file(p, ec), std::runtime_error);
+  CHECK_THROWS_AS((void)blake3pp::probe_file_io(p, ec), std::runtime_error);
+  static_assert(!noexcept(blake3pp::hash_file(p, ec)));
+  // throwing_path's bad_alloc is a mapped type.
+  CHECK(blake3pp::hash_file(throwing_path{}, ec) == blake3pp::digest{});
+  CHECK(ec == std::errc::not_enough_memory);
+}
+
 // The I/O choices are enums, each its own type: a positional
 // initializer of booleans, which once meant whatever the field order
 // said, no longer compiles.
