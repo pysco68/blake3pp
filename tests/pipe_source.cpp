@@ -1220,6 +1220,15 @@ TEST_CASE("EINTR during a blocking read or watch is retried without losing bytes
   const pthread_t reader_thread = pthread_self();
   std::atomic<bool> done{false};
   std::atomic<unsigned> signals{0};
+  // Each signal is followed by a pause, so the reader can complete a
+  // call between interruptions. Unpaced, a signal can be pending again
+  // whenever the reader re-enters poll(), which can starve the reader
+  // before it sees the end of the stream.
+  const auto interrupt = [&] {
+    pthread_kill(reader_thread, SIGUSR1);
+    ++signals;
+    std::this_thread::sleep_for(std::chrono::microseconds(100));
+  };
   std::thread producer([&] {
     std::size_t at = 0;
     while (at < bytes.size()) {
@@ -1227,17 +1236,11 @@ TEST_CASE("EINTR during a blocking read or watch is retried without losing bytes
       const auto n = ::write(p.w, bytes.data() + at, want);
       REQUIRE(n > 0);
       at += static_cast<std::size_t>(n);
-      pthread_kill(reader_thread, SIGUSR1);
-      ++signals;
+      interrupt();
     }
     p.close_write();
-    // Paced, so the reader still reaches the end: an unpaced storm keeps
-    // a FreeBSD reader re-entering the handler and restarting poll() for
-    // minutes, under KVM as well as under emulation.
     while (!done.load()) {
-      pthread_kill(reader_thread, SIGUSR1);
-      ++signals;
-      std::this_thread::sleep_for(std::chrono::microseconds(100));
+      interrupt();
     }
   });
   blake3pp::hasher h;
