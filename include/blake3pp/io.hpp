@@ -512,14 +512,14 @@ struct file_write_options {
   unsigned queue_depth = detail::default_write_queue_depth;
   /// Bypass the page cache where the platform can.
   bool direct_io = true;
-  /// Queue writes asynchronously where the platform offers it. Off
-  /// writes synchronously on the library's own I/O threads, as a platform
-  /// with no async engine does anyway. The engines this gives up are the ones is_async() marks;
-  /// for a given build, compiled_io_engines() filtered by is_async()
-  /// names them.
-  bool async = true;
   /// io_uring: issue on io-wq rather than inline in the submit call.
   bool offload_submit = true;
+  /// Queue writes asynchronously where the platform offers it. Off
+  /// writes synchronously on the library's own I/O threads, as a platform
+  /// with no async engine does anyway. The engines this gives up are the
+  /// ones is_async() marks; for a given build, compiled_io_engines()
+  /// filtered by is_async() names them.
+  bool async = true;
   /// Windows: prefer the I/O ring (Windows 11, `ioringapi.h`) over the
   /// completion port where the machine has one. Off selects the port,
   /// which is also what a machine without a ring gets; the engaged rung

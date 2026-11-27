@@ -415,8 +415,8 @@ int run_main(int argc, char** argv) {
   // window, depth and trace.
   const blake3pp::file_write_options base_wopts{
       .direct_io = !no_direct,
-      .async = !no_async,
       .offload_submit = !inline_submit,
+      .async = !no_async,
       .ioring = !no_ioring,
       .waive_zero_fill = waive_zero_fill};
 

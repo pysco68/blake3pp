@@ -187,6 +187,15 @@ static_assert(!std::is_constructible_v<async::hash_options,
 static_assert(!std::is_constructible_v<async::many_files_options,
                                        blake3pp::file_io_options>);
 
+// The context's options keep the blocking structs' field order
+// (tests/io.cpp), without the fields a context does not take.
+[[maybe_unused]] constexpr async::io_context_options context_order{
+    .window_bytes = 1 << 20,
+    .queue_depth = 4,
+    .direct_io = false,
+    .offload_submit = false,
+    .ioring = false};
+
 TEST_CASE("a file hashes to the same digest through the async API") {
   const auto content = pattern(3 * 64 * 1024 + 501, 11);
   const temp_file f(content);

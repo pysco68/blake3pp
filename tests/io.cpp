@@ -1813,6 +1813,37 @@ TEST_CASE("foreign path-like types write and probe files") {
   CHECK(ec);
 }
 
+// The options structs declare the fields they share in one order, so one
+// designated spelling compiles for reading, hashing and writing alike;
+// io_context_options follows it too (tests/async_io.cpp). Compiling is
+// the check.
+TEST_CASE("the options structs share one field order") {
+  [[maybe_unused]] const blake3pp::file_io_options read{
+      .window_bytes = 1 << 20,
+      .queue_depth = 4,
+      .direct_io = false,
+      .offload_submit = false,
+      .async = false,
+      .ioring = false,
+      .trace = nullptr};
+  [[maybe_unused]] const blake3pp::hash_file_options hash{
+      .window_bytes = 1 << 20,
+      .queue_depth = 4,
+      .direct_io = false,
+      .offload_submit = false,
+      .async = false,
+      .ioring = false,
+      .trace = nullptr};
+  [[maybe_unused]] const blake3pp::file_write_options write{
+      .window_bytes = 1 << 20,
+      .queue_depth = 4,
+      .direct_io = false,
+      .offload_submit = false,
+      .async = false,
+      .ioring = false,
+      .trace = nullptr};
+}
+
 TEST_CASE("digest hex round trip and std::format") {
   const auto d = blake3pp::hash(std::string_view{"round trip"});
   const auto chars = d.to_hex_chars();  // allocation-free variant
