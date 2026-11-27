@@ -172,8 +172,8 @@ which the project's C++20 presets cannot offer).
 
 `BLAKE3PP_SIZED_PARALLEL_SCHEDULER` (`auto`, `ON` or `OFF`) builds
 `blake3pp::parallel_backend`, which sizes the process-wide scheduler
-([API](api.md)). `auto`, the default, builds it under beman and not
-otherwise:
+([API](api.md)). `auto`, the default, builds it under beman when the
+toolchain has OS threads, and not otherwise:
 
 - **Under beman** it replaces beman's own default backend, which is then
   built out, and `blake3pp::blake3pp` links it, so every program has one
@@ -183,6 +183,8 @@ otherwise:
 - **Under stdexec** `ON` builds it for an executable that wants to size
   blake3pp's process pool; the tools size their own pools without it.
 - **Under std::execution** it must be off.
+- **Without OS threads** (`BLAKE3PP_HAS_STD_THREAD` off, as on a
+  freestanding toolchain) it must be off: the backend is a thread pool.
 
 The installed package exports it as `blake3pp::parallel_backend`. A
 build directory configured before the option took `auto` holds `OFF`,

@@ -47,39 +47,33 @@
 namespace blake3pp {
 namespace {
 
-// The size the program asked for; 0 until it asks. Guarded by a mutex
-// rather than made atomic, because "fix it, but only once, and only before
-// anything used it" is a two-field decision. Under stdexec the pool's own
-// initializer takes the same lock (parallel.hpp's process_pool_sizing), so
-// the two cannot interleave; under beman the backend below is the moment
-// and takes it too.
-#if defined(BLAKE3PP_EXECUTION_STDEXEC) && BLAKE3PP_HAS_STD_THREAD
+// The sizing state: the lock, the size the program asked for (0 until it
+// asks) and whether the scheduler exists yet. "Fix it, but only once, and
+// only before anything used it" is a two-field decision, so it is taken
+// under the lock; the fields are atomic so that the noexcept reader takes
+// none and cannot fail. Under stdexec the state is the process pool's own
+// (parallel.hpp), which its initializer reads under the same lock; under
+// beman it is this file's, which the backend below reads.
+#if defined(BLAKE3PP_EXECUTION_STDEXEC)
 std::mutex& sizing_mutex() noexcept { return detail::process_pool_sizing(); }
+std::atomic<unsigned>& requested() noexcept {
+  return detail::process_pool_threads();
+}
+std::atomic<bool>& started() noexcept { return detail::process_pool_started(); }
 #else
 std::mutex& sizing_mutex() noexcept {
   static std::mutex m;
   return m;
 }
-#endif
-// Written under sizing_mutex(), whose purpose is the check-and-set in
-// size_parallel_scheduler, and read without it, so the noexcept reader
-// cannot hit a lock failure and terminate.
-std::atomic<unsigned> g_threads{0};
-
-// Whether the scheduler exists yet. Under stdexec the pool itself records
-// it (parallel.hpp); under beman the backend below is the moment, and this
-// is where it records it.
-#if !defined(BLAKE3PP_EXECUTION_STDEXEC)
-std::atomic<bool> g_started{false};
-#endif
-
-bool scheduler_started() noexcept {
-#if defined(BLAKE3PP_EXECUTION_STDEXEC)
-  return detail::process_pool_started().load(std::memory_order_relaxed);
-#else
-  return g_started.load(std::memory_order_relaxed);
-#endif
+std::atomic<unsigned>& requested() noexcept {
+  static std::atomic<unsigned> threads{0};
+  return threads;
 }
+std::atomic<bool>& started() noexcept {
+  static std::atomic<bool> flag{false};
+  return flag;
+}
+#endif
 
 [[noreturn]] void already(const std::string& what) {
   throw std::logic_error("blake3pp::size_parallel_scheduler: " + what);
@@ -315,8 +309,9 @@ auto query_parallel_scheduler_backend()
     // since it starts threads.
     const unsigned threads = [] {
       const std::lock_guard lock{blake3pp::sizing_mutex()};
-      const unsigned sized = blake3pp::g_threads.load(std::memory_order_relaxed);
-      blake3pp::g_started.store(true, std::memory_order_relaxed);
+      const unsigned sized =
+          blake3pp::requested().load(std::memory_order_relaxed);
+      blake3pp::started().store(true, std::memory_order_relaxed);
       return sized != 0 ? sized
                         : blake3pp::detail::pool_threads(
                               std::thread::hardware_concurrency());
@@ -338,21 +333,18 @@ void size_parallel_scheduler(unsigned threads) {
         "blake3pp::size_parallel_scheduler: threads must be at least 1");
   }
   const std::lock_guard lock{sizing_mutex()};
-  if (scheduler_started()) {
+  if (started().load(std::memory_order_relaxed)) {
     already("the parallel scheduler is already running");
   }
-  const unsigned sized = g_threads.load(std::memory_order_relaxed);
+  const unsigned sized = requested().load(std::memory_order_relaxed);
   if (sized != 0 && sized != threads) {
     already("already sized to " + std::to_string(sized));
   }
-  g_threads.store(threads, std::memory_order_relaxed);
-#if defined(BLAKE3PP_EXECUTION_STDEXEC)
-  detail::process_pool_threads().store(threads, std::memory_order_relaxed);
-#endif
+  requested().store(threads, std::memory_order_relaxed);
 }
 
 unsigned parallel_scheduler_threads() noexcept {
-  return g_threads.load(std::memory_order_relaxed);
+  return requested().load(std::memory_order_relaxed);
 }
 
 }  // namespace blake3pp

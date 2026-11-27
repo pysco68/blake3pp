@@ -159,8 +159,10 @@ endif()
 # beman's own default backend out and links the replacement into
 # blake3pp::blake3pp, so every program has one definition and --threads
 # sizes the pool as it does under stdexec. auto, the default, is ON under
-# beman and OFF otherwise: stdexec's process pool is blake3pp's own and
-# takes a size without it, and std::execution has no backend to replace.
+# beman with OS threads and OFF otherwise: stdexec's process pool is
+# blake3pp's own and takes a size without it, std::execution has no backend
+# to replace, and the backend is a thread pool. ON without threads is
+# refused.
 # OFF under beman keeps beman's default backend, which runs on every core,
 # for a program that defines its own replacement.
 set(BLAKE3PP_SIZED_PARALLEL_SCHEDULER "auto" CACHE STRING
@@ -204,27 +206,6 @@ endif()
 message(STATUS "blake3pp: execution provider = ${_blake3pp_execution_provider} "
   "(BLAKE3PP_EXECUTION_PROVIDER=${BLAKE3PP_EXECUTION_PROVIDER})")
 
-# auto, or ON and OFF in their common spellings (not every boolean
-# constant CMake accepts).
-string(TOUPPER "${BLAKE3PP_SIZED_PARALLEL_SCHEDULER}" _blake3pp_sized_value)
-if(_blake3pp_sized_value STREQUAL "AUTO")
-  if(_blake3pp_execution_provider STREQUAL "beman")
-    set(_blake3pp_sized_parallel_scheduler ON)
-  else()
-    set(_blake3pp_sized_parallel_scheduler OFF)
-  endif()
-elseif(_blake3pp_sized_value MATCHES "^(ON|YES|TRUE|Y|1)$")
-  set(_blake3pp_sized_parallel_scheduler ON)
-elseif(_blake3pp_sized_value MATCHES "^(OFF|NO|FALSE|N|0)$")
-  set(_blake3pp_sized_parallel_scheduler OFF)
-else()
-  message(FATAL_ERROR "blake3pp: BLAKE3PP_SIZED_PARALLEL_SCHEDULER must be one "
-    "of auto, ON, OFF (got '${BLAKE3PP_SIZED_PARALLEL_SCHEDULER}')")
-endif()
-message(STATUS "blake3pp: sized parallel scheduler = "
-  "${_blake3pp_sized_parallel_scheduler} "
-  "(BLAKE3PP_SIZED_PARALLEL_SCHEDULER=${BLAKE3PP_SIZED_PARALLEL_SCHEDULER})")
-
 # Does this toolchain have OS threads at all?  A freestanding target
 # typically does not: the Zephyr SDK's libstdc++, for instance, is built
 # without gthreads, so <thread>, <mutex> and <condition_variable> are
@@ -243,6 +224,33 @@ int main() {
   return static_cast<int>(std::thread::hardware_concurrency());
 }
 ]])
+
+# auto, or ON and OFF in their common spellings (not every boolean
+# constant CMake accepts).
+string(TOUPPER "${BLAKE3PP_SIZED_PARALLEL_SCHEDULER}" _blake3pp_sized_value)
+if(_blake3pp_sized_value STREQUAL "AUTO")
+  if(_blake3pp_execution_provider STREQUAL "beman" AND BLAKE3PP_HAS_STD_THREAD)
+    set(_blake3pp_sized_parallel_scheduler ON)
+  else()
+    set(_blake3pp_sized_parallel_scheduler OFF)
+  endif()
+elseif(_blake3pp_sized_value MATCHES "^(ON|YES|TRUE|Y|1)$")
+  set(_blake3pp_sized_parallel_scheduler ON)
+elseif(_blake3pp_sized_value MATCHES "^(OFF|NO|FALSE|N|0)$")
+  set(_blake3pp_sized_parallel_scheduler OFF)
+else()
+  message(FATAL_ERROR "blake3pp: BLAKE3PP_SIZED_PARALLEL_SCHEDULER must be one "
+    "of auto, ON, OFF (got '${BLAKE3PP_SIZED_PARALLEL_SCHEDULER}')")
+endif()
+# The backend is a thread pool, and the sizing state it shares with
+# parallel.hpp's process pool exists only where there are threads.
+if(_blake3pp_sized_parallel_scheduler AND NOT BLAKE3PP_HAS_STD_THREAD)
+  message(FATAL_ERROR "blake3pp: BLAKE3PP_SIZED_PARALLEL_SCHEDULER needs OS "
+    "threads, which this toolchain lacks (BLAKE3PP_HAS_STD_THREAD)")
+endif()
+message(STATUS "blake3pp: sized parallel scheduler = "
+  "${_blake3pp_sized_parallel_scheduler} "
+  "(BLAKE3PP_SIZED_PARALLEL_SCHEDULER=${BLAKE3PP_SIZED_PARALLEL_SCHEDULER})")
 
 # stdexec is needed by the stdexec provider alone: beman ships its own
 # parallel_scheduler backend, so choosing beman does not pull stdexec into
