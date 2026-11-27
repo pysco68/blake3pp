@@ -127,6 +127,32 @@ template <stack_budget Budget, class Sched, tracer Tracer = null_tracer>
       ctx, nullptr, std::move(path), std::forward<Sched>(sched), opts, tracer);
 }
 
+/// async_update_file() for a path type from another filesystem library
+/// (e.g. boost::filesystem::path): anything with a `native()` the standard
+/// path accepts, bridged without transcoding.
+template <stack_budget Budget, blake3pp::detail::foreign_path P, class Sched,
+          tracer Tracer = null_tracer>
+  requires ex::scheduler<std::remove_cvref_t<Sched>>
+[[nodiscard]] auto async_update_file(basic_io_context<Budget>& ctx, hasher& h,
+                                     const P& path, Sched&& sched,
+                                     const file_io_options& opts = {},
+                                     Tracer tracer = {}) {
+  return async_update_file(ctx, h, std::filesystem::path(path.native()),
+                           std::forward<Sched>(sched), opts, tracer);
+}
+
+/// async_hash_file() for a foreign path type.
+template <stack_budget Budget, blake3pp::detail::foreign_path P, class Sched,
+          tracer Tracer = null_tracer>
+  requires ex::scheduler<std::remove_cvref_t<Sched>>
+[[nodiscard]] auto async_hash_file(basic_io_context<Budget>& ctx,
+                                   const P& path, Sched&& sched,
+                                   const hash_file_options& opts = {},
+                                   Tracer tracer = {}) {
+  return async_hash_file(ctx, std::filesystem::path(path.native()),
+                         std::forward<Sched>(sched), opts, tracer);
+}
+
 /// Streams many files into hashers over a context, a bounded number at a
 /// time, as a sender. Each file's hasher comes from `make(index)`; when
 /// the file has been streamed, or has failed, `done(index, h, outcome)`

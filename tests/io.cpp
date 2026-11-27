@@ -12,6 +12,7 @@
 #include <initializer_list>
 #include <ios>
 #include <limits>
+#include <new>
 #include <optional>
 #include <ostream>
 #include <span>
@@ -1688,16 +1689,24 @@ TEST_CASE("finish() lands every byte on the stdio backend") {
 }
 
 // Stand-in for boost::filesystem::path: satisfies the foreign_path concept
-// structurally, which is exactly how a real boost path would enter.
+// structurally, which is exactly how a real boost path would enter. It
+// holds the native string type, so Windows exercises the wide path.
 struct fake_boost_path {
-  std::string s;
-  const std::string& native() const { return s; }
+  std::filesystem::path::string_type s;
+  const std::filesystem::path::string_type& native() const { return s; }
+};
+
+// A foreign path whose conversion fails, for the error_code forms.
+struct throwing_path {
+  const std::filesystem::path::string_type& native() const {
+    throw std::bad_alloc();
+  }
 };
 
 TEST_CASE("foreign path-like types (boost::filesystem shape) forward") {
   const auto content = make_input(128 * 1024 + 7);
   const temp_file f(content);
-  const fake_boost_path bp{f.path.string()};
+  const fake_boost_path bp{f.path.native()};
   const auto expected = blake3pp::hash(content);
   CHECK(blake3pp::hash_file(bp) == expected);
   std::error_code ec;
@@ -1724,6 +1733,84 @@ TEST_CASE("foreign path-like types (boost::filesystem shape) forward") {
   blake3pp::update_file(h, bp, blake3pp::get_parallel_scheduler(), fec);
   CHECK(!fec);
   CHECK(h.finalize() == expected);
+}
+
+// Every write form takes a foreign path too, and so does the probe: each
+// form writes the same generated stream to a fresh file, which hashes to
+// its digest. The error_code forms clear a seeded ec, and report a failed
+// path conversion through it.
+TEST_CASE("foreign path-like types write and probe files") {
+  // What the concept admits: a type with a native() the standard path
+  // accepts, and not the standard path or the string types it is built
+  // from, which keep their own overloads.
+  static_assert(blake3pp::detail::foreign_path<fake_boost_path>);
+  static_assert(!blake3pp::detail::foreign_path<std::filesystem::path>);
+  static_assert(!blake3pp::detail::foreign_path<std::string>);
+  static_assert(!blake3pp::detail::foreign_path<const char*>);
+  constexpr std::uint64_t size = 300 * 1024 + 11;
+  const auto gen = [](std::span<std::byte> out, std::uint64_t off) {
+    for (std::size_t i = 0; i < out.size(); ++i) {
+      out[i] = static_cast<std::byte>((off + i) % 251);
+    }
+  };
+  // The open-length forms end the file at a short fill.
+  const auto bounded = [&](std::span<std::byte> out,
+                           std::uint64_t off) -> std::size_t {
+    const auto n = static_cast<std::size_t>(
+        std::min<std::uint64_t>(out.size(), size - off));
+    gen(out.first(n), off);
+    return n;
+  };
+  std::vector<std::byte> stream(size);
+  gen(stream, 0);
+  const auto expected = blake3pp::hash(stream);
+  auto sched = blake3pp::get_parallel_scheduler();
+  const auto seeded = [] { return std::make_error_code(std::errc::io_error); };
+
+  const auto writes = [&](const auto& write) {
+    const b3test::temp_path out;
+    write(fake_boost_path{out.path.native()});
+    CHECK(blake3pp::hash_file(out.path) == expected);
+  };
+  writes([&](const fake_boost_path& p) { blake3pp::write_file(p, size, gen); });
+  writes([&](const fake_boost_path& p) { blake3pp::write_file(p, bounded); });
+  writes([&](const fake_boost_path& p) {
+    std::error_code ec = seeded();
+    blake3pp::write_file(p, size, gen, ec);
+    CHECK(!ec);
+  });
+  writes([&](const fake_boost_path& p) {
+    std::error_code ec = seeded();
+    blake3pp::write_file(p, bounded, ec);
+    CHECK(!ec);
+  });
+  writes([&](const fake_boost_path& p) {
+    blake3pp::write_file(p, size, gen, sched);
+  });
+  writes([&](const fake_boost_path& p) {
+    std::error_code ec = seeded();
+    blake3pp::write_file(p, size, gen, sched, ec);
+    CHECK(!ec);
+  });
+
+  const b3test::temp_path out;
+  blake3pp::write_file(out.path, size, gen);
+  const fake_boost_path bp{out.path.native()};
+  CHECK(blake3pp::probe_file_io(bp).file_bytes == size);
+  std::error_code ec = seeded();
+  CHECK(blake3pp::probe_file_io(bp, ec).file_bytes == size);
+  CHECK(!ec);
+
+  const throwing_path bad;
+  ec.clear();
+  blake3pp::write_file(bad, size, gen, ec);
+  CHECK(ec);
+  ec.clear();
+  blake3pp::write_file(bad, bounded, ec);
+  CHECK(ec);
+  ec.clear();
+  blake3pp::write_file(bad, size, gen, sched, ec);
+  CHECK(ec);
 }
 
 TEST_CASE("digest hex round trip and std::format") {

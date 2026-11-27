@@ -240,10 +240,13 @@ for (const auto& part : parts) { blake3pp::update_file(all, part); }
 auto d4 = all.finalize();
 ```
 
-Paths are `std::filesystem::path`. Codebases on Boost.Filesystem work
-transparently: any path-like type with a `native()` observer is accepted
-structurally, so `blake3pp::hash_file(boost_path)` compiles without
-blake3pp knowing Boost exists, and without lossy transcoding on Windows.
+Paths are `std::filesystem::path`. Every call that takes one file's path
+also takes any type with a `native()` observer the standard path accepts,
+such as `boost::filesystem::path`. The native string is passed through
+unchanged, so nothing is transcoded on Windows, and blake3pp has no Boost
+dependency. `async_update_files` is the exception: it takes a span of
+`std::filesystem::path` that must outlive the operation, so the caller
+converts a foreign batch first.
 
 #### Inside the pipeline
 

@@ -137,7 +137,40 @@ async::io_context_options tight() {
 
 }  // namespace
 
+// Stand-in for boost::filesystem::path, as in tests/io.cpp: anything with
+// a native() the standard path accepts.
+struct fake_boost_path {
+  std::filesystem::path::string_type s;
+  const std::filesystem::path::string_type& native() const { return s; }
+};
+
 TEST_SUITE("async_io") {
+
+// The senders own the converted path: the foreign object is gone before
+// they run.
+TEST_CASE("the senders take a foreign path type") {
+  const auto content = pattern(3 * 64 * 1024 + 501, 12);
+  const temp_file f(content);
+  const blake3pp::digest want = blake3pp::hash(content);
+  async::io_context ctx(tight());
+  auto sched = blake3pp::get_parallel_scheduler();
+
+  auto hash = [&] {
+    const fake_boost_path bp{f.path.native()};
+    return async::async_hash_file(ctx, bp, sched);
+  }();
+  const auto hashed = async::sync_wait(ctx, std::move(hash));
+  REQUIRE(hashed.has_value());
+  CHECK(std::get<0>(*hashed) == want);
+
+  blake3pp::hasher h;
+  auto update = [&] {
+    const fake_boost_path bp{f.path.native()};
+    return async::async_update_file(ctx, h, bp, sched);
+  }();
+  CHECK(async::sync_wait(ctx, std::move(update)).has_value());
+  CHECK(h.finalize() == want);
+}
 
 TEST_CASE("a file hashes to the same digest through the async API") {
   const auto content = pattern(3 * 64 * 1024 + 501, 11);

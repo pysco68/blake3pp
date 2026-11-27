@@ -835,4 +835,72 @@ template <detail::foreign_path P>
   });
 }
 
+/// write_file() of `size` bytes for a foreign path type.
+/// @param path  The file to create or truncate.
+/// @param size  How many bytes to generate.
+/// @param fill  The generator, called per window.
+/// @param opts  The geometry.
+template <detail::foreign_path P, class Fill>
+  requires std::invocable<Fill&, std::span<std::byte>, std::uint64_t>
+write_report write_file(const P& path, std::uint64_t size, Fill&& fill,
+                        const file_write_options& opts = {}) {
+  return write_file(std::filesystem::path(path.native()), size,
+                    std::forward<Fill>(fill), opts);
+}
+
+/// write_file() of what the generator produces for a foreign path type.
+/// @param path  The file to create or truncate.
+/// @param fill  The generator; returns the bytes it produced into each
+///              window, and a short fill ends the file.
+/// @param opts  The geometry.
+template <detail::foreign_path P, class Fill>
+  requires std::invocable<Fill&, std::span<std::byte>, std::uint64_t> &&
+           std::convertible_to<
+               std::invoke_result_t<Fill&, std::span<std::byte>, std::uint64_t>,
+               std::size_t>
+write_report write_file(const P& path, Fill&& fill,
+                        const file_write_options& opts = {}) {
+  return write_file(std::filesystem::path(path.native()),
+                    std::forward<Fill>(fill), opts);
+}
+
+/// write_file() of `size` bytes for a foreign path type, reporting through
+/// ec.
+/// @param path  The file to create or truncate.
+/// @param size  How many bytes to generate.
+/// @param fill  The generator, called per window.
+/// @param ec    Cleared on success; the error otherwise.
+/// @param opts  The geometry.
+template <detail::foreign_path P, class Fill>
+  requires std::invocable<Fill&, std::span<std::byte>, std::uint64_t>
+write_report write_file(const P& path, std::uint64_t size, Fill&& fill,
+                        std::error_code& ec,
+                        const file_write_options& opts = {}) noexcept {
+  // The path conversion allocates, so it belongs inside the guard too.
+  return detail::with_error_code(ec, [&] {
+    return write_file(std::filesystem::path(path.native()), size,
+                      std::forward<Fill>(fill), opts);
+  });
+}
+
+/// write_file() of what the generator produces for a foreign path type,
+/// reporting through ec.
+/// @param path  The file to create or truncate.
+/// @param fill  The generator; returns the bytes it produced into each
+///              window, and a short fill ends the file.
+/// @param ec    Cleared on success; the error otherwise.
+/// @param opts  The geometry.
+template <detail::foreign_path P, class Fill>
+  requires std::invocable<Fill&, std::span<std::byte>, std::uint64_t> &&
+           std::convertible_to<
+               std::invoke_result_t<Fill&, std::span<std::byte>, std::uint64_t>,
+               std::size_t>
+write_report write_file(const P& path, Fill&& fill, std::error_code& ec,
+                        const file_write_options& opts = {}) noexcept {
+  return detail::with_error_code(ec, [&] {
+    return write_file(std::filesystem::path(path.native()),
+                      std::forward<Fill>(fill), opts);
+  });
+}
+
 }  // namespace blake3pp

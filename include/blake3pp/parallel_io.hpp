@@ -597,4 +597,40 @@ template <stack_budget Budget = default_stack_budget, detail::foreign_path P,
   });
 }
 
+/// write_file() over a scheduler for a foreign path type.
+/// @param path   The file to create or truncate.
+/// @param size   How many bytes to generate.
+/// @param fill   The generator, called per window on the pool.
+/// @param sched  Where the fills run.
+/// @param opts   The geometry.
+template <detail::foreign_path P, class Scheduler, class Fill>
+  requires ex::scheduler<std::remove_cvref_t<Scheduler>>
+write_report write_file(const P& path, std::uint64_t size, Fill&& fill,
+                        Scheduler&& sched, const file_write_options& opts = {}) {
+  return write_file(std::filesystem::path(path.native()), size,
+                    std::forward<Fill>(fill), std::forward<Scheduler>(sched),
+                    opts);
+}
+
+/// write_file() over a scheduler for a foreign path type, reporting
+/// through ec.
+/// @param path   The file to create or truncate.
+/// @param size   How many bytes to generate.
+/// @param fill   The generator, called per window on the pool.
+/// @param sched  Where the fills run.
+/// @param ec     Cleared on success; the failure otherwise.
+/// @param opts   The geometry.
+template <detail::foreign_path P, class Scheduler, class Fill>
+  requires ex::scheduler<std::remove_cvref_t<Scheduler>>
+write_report write_file(const P& path, std::uint64_t size, Fill&& fill,
+                        Scheduler&& sched, std::error_code& ec,
+                        const file_write_options& opts = {}) noexcept {
+  // The path conversion allocates, so it belongs inside the guard too.
+  return detail::with_error_code(ec, [&] {
+    return write_file(std::filesystem::path(path.native()), size,
+                      std::forward<Fill>(fill), std::forward<Scheduler>(sched),
+                      opts);
+  });
+}
+
 }  // namespace blake3pp
