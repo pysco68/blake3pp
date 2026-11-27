@@ -83,10 +83,8 @@ namespace blake3pp::async {
 ///               hashers work as they do everywhere else.
 /// @param path   The file to read; copied.
 /// @param sched  Where the subtree compressions run.
-/// @param opts   Per-call knobs. The window geometry is the context's;
-///               what is left here is direct_io, which can only turn the
-///               context's default off. `opts.trace` is not consulted:
-///               tracing is the next argument.
+/// @param opts   Per-call knobs: direct_io, which can only turn the
+///               context's default off.
 /// @param tracer How to record (<blake3pp/trace.hpp>): the default
 ///               null_tracer records nothing; buffer_tracer{&buf} fills
 ///               the buffer with this file's window records. A type
@@ -96,10 +94,10 @@ template <stack_budget Budget, class Sched, tracer Tracer = null_tracer>
   requires ex::scheduler<std::remove_cvref_t<Sched>>
 [[nodiscard]] auto async_update_file(basic_io_context<Budget>& ctx, hasher& h,
                                      std::filesystem::path path, Sched&& sched,
-                                     const file_io_options& opts = {},
+                                     const file_options& opts = {},
                                      Tracer tracer = {}) {
   return detail::update_file_sender<Budget, std::remove_cvref_t<Sched>, void,
-                                    file_io_options, Tracer>(
+                                    file_options, Tracer>(
       ctx, &h, std::move(path), std::forward<Sched>(sched), opts, tracer);
 }
 
@@ -112,18 +110,18 @@ template <stack_budget Budget, class Sched, tracer Tracer = null_tracer>
 /// @param ctx    The context whose windows and driver this borrows.
 /// @param path   The file to read; copied.
 /// @param sched  Where the subtree compressions run.
-/// @param opts   Per-call knobs: the arch, the mode, and direct_io. Copied
-///               into the operation, mode included, so nothing it names
-///               has to outlive the call. `opts.trace` is not consulted.
+/// @param opts   Per-call knobs: the arch, the mode, and direct_io. The
+///               sender copies them, the mode's key or context included,
+///               so nothing they name has to outlive the call.
 /// @param tracer How to record, as for async_update_file().
 template <stack_budget Budget, class Sched, tracer Tracer = null_tracer>
   requires ex::scheduler<std::remove_cvref_t<Sched>>
 [[nodiscard]] auto async_hash_file(basic_io_context<Budget>& ctx,
                                    std::filesystem::path path, Sched&& sched,
-                                   const hash_file_options& opts = {},
+                                   const hash_options& opts = {},
                                    Tracer tracer = {}) {
   return detail::update_file_sender<Budget, std::remove_cvref_t<Sched>, digest,
-                                    hash_file_options, Tracer>(
+                                    hash_options, Tracer>(
       ctx, nullptr, std::move(path), std::forward<Sched>(sched), opts, tracer);
 }
 
@@ -135,7 +133,7 @@ template <stack_budget Budget, blake3pp::detail::foreign_path P, class Sched,
   requires ex::scheduler<std::remove_cvref_t<Sched>>
 [[nodiscard]] auto async_update_file(basic_io_context<Budget>& ctx, hasher& h,
                                      const P& path, Sched&& sched,
-                                     const file_io_options& opts = {},
+                                     const file_options& opts = {},
                                      Tracer tracer = {}) {
   return async_update_file(ctx, h, std::filesystem::path(path.native()),
                            std::forward<Sched>(sched), opts, tracer);
@@ -147,7 +145,7 @@ template <stack_budget Budget, blake3pp::detail::foreign_path P, class Sched,
   requires ex::scheduler<std::remove_cvref_t<Sched>>
 [[nodiscard]] auto async_hash_file(basic_io_context<Budget>& ctx,
                                    const P& path, Sched&& sched,
-                                   const hash_file_options& opts = {},
+                                   const hash_options& opts = {},
                                    Tracer tracer = {}) {
   return async_hash_file(ctx, std::filesystem::path(path.native()),
                          std::forward<Sched>(sched), opts, tracer);
@@ -172,8 +170,7 @@ template <stack_budget Budget, blake3pp::detail::foreign_path P, class Sched,
 ///               file_outcome&) noexcept`: the file's end.
 /// @param tracer How to record, as for async_update_file(): one buffer
 ///               for every file in flight, whose window records carry
-///               the window index within its file. `opts.io.trace` is
-///               not consulted.
+///               the window index within its file.
 template <stack_budget Budget, class Sched, class MakeHasher, class OnDone,
           tracer Tracer = null_tracer>
   requires ex::scheduler<std::remove_cvref_t<Sched>> &&

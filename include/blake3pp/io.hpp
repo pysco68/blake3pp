@@ -240,13 +240,13 @@ struct hash_file_options {
 
 namespace detail {
 
-inline hasher make_hasher(const hash_file_options& opts,
+inline hasher make_hasher(const hash_mode& mode,
                           const kern::kernel_ops* ops) noexcept {
-  switch (opts.mode.which()) {
+  switch (mode.which()) {
     case hash_mode::kind::keyed:
-      return hasher::keyed(opts.mode.key(), ops);
+      return hasher::keyed(mode.key(), ops);
     case hash_mode::kind::derive_key:
-      return hasher::derive_key(opts.mode.context(), ops);
+      return hasher::derive_key(mode.context(), ops);
     case hash_mode::kind::plain:
       break;
   }
@@ -306,7 +306,7 @@ auto with_error_code(std::error_code& ec, F&& fn) noexcept
 /// @endcode
 [[nodiscard]] inline hasher make_hasher(
     const hash_file_options& opts) noexcept {
-  return detail::make_hasher(opts, detail::resolve(opts.a));
+  return detail::make_hasher(opts.mode, detail::resolve(opts.a));
 }
 
 /// Streams a file's bytes into a hasher, as `h.update()` would, and returns

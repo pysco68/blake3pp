@@ -24,6 +24,7 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -171,6 +172,20 @@ TEST_CASE("the senders take a foreign path type") {
   CHECK(async::sync_wait(ctx, std::move(update)).has_value());
   CHECK(h.finalize() == want);
 }
+
+// The per-call options hold only what the senders read, and the
+// blocking API's options do not convert to them, implicitly or
+// explicitly: a window size or a queue depth belongs to the context.
+// They stay aggregates, so designated initializers spell them.
+static_assert(std::is_aggregate_v<async::file_options>);
+static_assert(std::is_aggregate_v<async::hash_options>);
+static_assert(std::is_aggregate_v<async::many_files_options>);
+static_assert(!std::is_constructible_v<async::file_options,
+                                       blake3pp::file_io_options>);
+static_assert(!std::is_constructible_v<async::hash_options,
+                                       blake3pp::hash_file_options>);
+static_assert(!std::is_constructible_v<async::many_files_options,
+                                       blake3pp::file_io_options>);
 
 TEST_CASE("a file hashes to the same digest through the async API") {
   const auto content = pattern(3 * 64 * 1024 + 501, 11);

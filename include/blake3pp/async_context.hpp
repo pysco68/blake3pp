@@ -357,6 +357,27 @@ struct file_outcome {
   }
 };
 
+/// Knobs for async_update_file(). The window geometry and the read
+/// mechanism are the context's (io_context_options).
+struct file_options {
+  /// Bypass the page cache. This can only turn the context's direct_io
+  /// off for this file, not on.
+  bool direct_io = true;
+};
+
+/// Knobs for async_hash_file(): file_options, plus the hasher the
+/// operation builds.
+struct hash_options {
+  /// The SIMD variant of the hasher.
+  arch a = arch::auto_detect;
+  /// Plain, keyed or key-derivation mode, as for hash_file_options. The
+  /// sender copies it, key or context included, so nothing it names has
+  /// to outlive the call.
+  hash_mode mode{};
+  /// As for file_options.
+  bool direct_io = true;
+};
+
 /// Knobs for async_update_files().
 struct many_files_options {
   /// Files in flight at once. Zero means as many as the context has
@@ -365,8 +386,8 @@ struct many_files_options {
   /// smaller than one window is one read, so this is the count that
   /// keeps a device and a pool busy over many small files.
   unsigned in_flight = 0;
-  /// Per-file knobs, as for async_update_file().
-  file_io_options io{};
+  /// As for file_options, for every file of the batch.
+  bool direct_io = true;
 };
 
 }  // namespace blake3pp::async

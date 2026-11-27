@@ -430,7 +430,7 @@ class engine {
     // two instantiations of the same call.
     const auto run = [&](auto tracer) {
       auto work = blake3pp::async::async_update_files(
-          ctx, paths, pool_.scheduler(), {.io = opts_.io},
+          ctx, paths, pool_.scheduler(), {.direct_io = opts_.io.direct_io},
           [this](std::size_t) { return blake3pp::make_hasher(opts_.io); },
           [&](std::size_t i, blake3pp::hasher& h,
               const blake3pp::async::file_outcome& o) noexcept {
