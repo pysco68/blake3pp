@@ -205,21 +205,7 @@ class sized_backend final : public repl::parallel_scheduler_backend {
 
   void schedule(repl::receiver_proxy& proxy,
                 std::span<std::byte>) noexcept override {
-    job* j = nullptr;
-    try {
-      j = new signal_job(proxy);
-    } catch (...) {
-      proxy.set_error(std::current_exception());
-      return;
-    }
-    if (pool_.submit(j, 1) == 0) {
-      delete j;
-      // The queue refuses an entry only when it cannot allocate one, and
-      // building a message string then would need memory too.
-      proxy.set_error(std::make_exception_ptr(std::bad_alloc{}));
-      return;
-    }
-    settle(j, 1, 1);
+    start(1, proxy, [&] { return new signal_job(proxy); });
   }
 
   void schedule_bulk_chunked(std::size_t shape,
@@ -255,6 +241,32 @@ class sized_backend final : public repl::parallel_scheduler_backend {
     }
   }
 
+  // Queues the job make() returns for `wanted` workers. make() returns a
+  // job holding `wanted` worker references plus the submitter's guard,
+  // which settle() releases. A job that cannot be allocated, or queued at
+  // all, completes `proxy` with the error instead; a bulk proxy is a
+  // receiver_proxy too.
+  template <class Make>
+  void start(std::size_t wanted, repl::receiver_proxy& proxy,
+             Make make) noexcept {
+    job* j = nullptr;
+    try {
+      j = make();
+    } catch (...) {
+      proxy.set_error(std::current_exception());
+      return;
+    }
+    const std::size_t queued = pool_.submit(j, wanted);
+    if (queued == 0) {
+      delete j;
+      // The queue refuses an entry only when it cannot allocate one, and
+      // building a message string then would need memory too.
+      proxy.set_error(std::make_exception_ptr(std::bad_alloc{}));
+      return;
+    }
+    settle(j, wanted, queued);
+  }
+
   void schedule_bulk(std::size_t shape, std::size_t chunk_length,
                      repl::bulk_item_receiver_proxy& proxy,
                      std::span<std::byte> storage) noexcept {
@@ -269,22 +281,9 @@ class sized_backend final : public repl::parallel_scheduler_backend {
     const std::size_t chunks =
         shape / per_chunk + (shape % per_chunk != 0 ? 1 : 0);
     const std::size_t wanted = std::min(chunks, pool_.size());
-    bulk_job* j = nullptr;
-    try {
-      j = new bulk_job(wanted, proxy, shape, per_chunk, chunks);
-    } catch (...) {
-      proxy.set_error(std::current_exception());
-      return;
-    }
-    const std::size_t queued = pool_.submit(j, wanted);
-    if (queued == 0) {
-      delete j;
-      // The queue refuses an entry only when it cannot allocate one, and
-      // building a message string then would need memory too.
-      proxy.set_error(std::make_exception_ptr(std::bad_alloc{}));
-      return;
-    }
-    settle(j, wanted, queued);
+    start(wanted, proxy, [&] {
+      return new bulk_job(wanted, proxy, shape, per_chunk, chunks);
+    });
   }
 
   pool pool_;
