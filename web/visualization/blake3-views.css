@@ -1,0 +1,141 @@
+/* Shared by Blake3Scalar.vue and Blake3Simd.vue. Everything is under .b3, so
+   nothing leaks into the rest of the site, and the selectors are specific
+   enough to win over Bulma's .content rules for pre, code and buttons. */
+
+.b3 {
+  --b3-a: #b45309;
+  --b3-b: #0f766e;
+  --b3-c: #1d4ed8;
+  --b3-d: #7e22ce;
+  --b3-accent: #d97706;
+  --b3-hit: #fde68a;
+  --b3-lit: rgba(127, 127, 127, 0.14);
+  --b3-line: rgba(127, 127, 127, 0.4);
+  --b3-fill: rgba(217, 119, 6, 0.22);
+  --b3-done: rgba(15, 118, 110, 0.2);
+  --b3-ok: #0f766e;
+  --b3-bad: #b91c1c;
+
+  container-type: inline-size;
+  margin: 1.5rem 0;
+  padding: 0.9rem;
+  border: 1px solid var(--b3-line);
+  border-radius: 0.5rem;
+  font-size: 0.875rem;
+  line-height: 1.4;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .b3 {
+    --b3-a: #fbbf24;
+    --b3-b: #2dd4bf;
+    --b3-c: #60a5fa;
+    --b3-d: #c084fc;
+    --b3-accent: #f59e0b;
+    --b3-hit: rgba(245, 158, 11, 0.38);
+    --b3-fill: rgba(245, 158, 11, 0.25);
+    --b3-done: rgba(45, 212, 191, 0.2);
+    --b3-ok: #34d399;
+    --b3-bad: #f87171;
+  }
+}
+
+:root[data-theme='dark'] .b3 {
+  --b3-a: #fbbf24;
+  --b3-b: #2dd4bf;
+  --b3-c: #60a5fa;
+  --b3-d: #c084fc;
+  --b3-accent: #f59e0b;
+  --b3-hit: rgba(245, 158, 11, 0.38);
+  --b3-fill: rgba(245, 158, 11, 0.25);
+  --b3-done: rgba(45, 212, 191, 0.2);
+  --b3-ok: #34d399;
+  --b3-bad: #f87171;
+}
+
+.b3 .b3-loading { min-height: 12rem; display: grid; place-items: center; opacity: 0.6; }
+.b3 .b3-body { display: flex; flex-direction: column; gap: 0.6rem; }
+.b3 .mono { font-family: ui-monospace, 'JetBrains Mono', Menlo, Consolas, monospace; }
+
+/* Toolbar */
+.b3 .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
+.b3 .toolbar button,
+.b3 .toolbar select,
+.b3 .toolbar input {
+  padding: 0.2rem 0.6rem;
+  border: 1px solid var(--b3-line);
+  border-radius: 0.35rem;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.9em;
+}
+.b3 .toolbar button { cursor: pointer; }
+.b3 .toolbar button:hover { border-color: currentColor; }
+.b3 .toolbar select option { background: var(--bulma-scheme-main, #fff); }
+.b3 .toolbar .go { font-weight: 600; border-color: var(--b3-accent); }
+.b3 .toolbar .chip { border-radius: 1rem; opacity: 0.7; }
+.b3 .toolbar .chip.on { opacity: 1; font-weight: 700; border-color: currentColor; }
+.b3 .toolbar input { flex: 1 1 12rem; min-width: 0; font-family: ui-monospace, Menlo, Consolas, monospace; }
+.b3 .spacer { flex: 1; }
+.b3 .lab, .b3 .sub { font-size: 0.85em; opacity: 0.65; }
+
+/* Panes: stacked in a text column, side by side when there is room. */
+.b3 .panes { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.9rem; }
+@container (min-width: 52rem) {
+  .b3 .panes { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); }
+}
+.b3 .left, .b3 .right { display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
+
+.b3 .crumbs { display: flex; flex-wrap: wrap; gap: 0.3rem 0.7rem; font-size: 0.85em; opacity: 0.65; }
+.b3 .crumbs .on { opacity: 1; font-weight: 600; }
+.b3 .crumbs .flags { margin-left: auto; font-family: ui-monospace, Menlo, Consolas, monospace; }
+
+/* The tree; each node's fill is its own progress bar. */
+.b3 .tree { width: 100%; height: auto; display: block; }
+.b3 .tree line { stroke: currentColor; stroke-width: 1; opacity: 0.2; }
+.b3 .tree line.on { opacity: 0.55; }
+.b3 .tree .node { cursor: pointer; }
+.b3 .tree .node rect.edge { fill: none; stroke: currentColor; stroke-width: 1; opacity: 0.35; }
+.b3 .tree .node.done rect.edge { opacity: 0.8; }
+.b3 .tree .node.here rect.edge { stroke: var(--b3-accent); stroke-width: 2; opacity: 1; }
+.b3 .tree .node rect.fill { fill: var(--b3-fill); stroke: none; }
+.b3 .tree .node.done rect.fill { fill: var(--b3-done); }
+.b3 .tree .node text { text-anchor: middle; font-size: 8px; fill: currentColor; opacity: 0.6; }
+.b3 .tree .node.done text { opacity: 0.95; }
+.b3 .tree .node text.cv { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 8.5px; }
+
+/* Source listing with the running line highlighted. */
+.b3 .frame { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.8em; opacity: 0.65; margin-top: 0.3rem; }
+.b3 .frame.dim { opacity: 0.45; }
+.b3 pre.code {
+  margin: 0;
+  padding: 0;
+  background: none;
+  display: flex;
+  flex-direction: column;
+  overflow-x: auto;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 0.8em;
+  line-height: 1.45;
+}
+.b3 pre.code code {
+  padding: 0 0.4rem;
+  border-left: 2px solid transparent;
+  background: none;
+  color: inherit;
+  font-size: inherit;
+  white-space: pre;
+}
+.b3 pre.code code.cmt { opacity: 0.5; }
+.b3 pre.code code.pc { background: var(--b3-hit); border-left-color: var(--b3-accent); font-weight: 600; }
+
+.b3 .bar { height: 3px; background: var(--b3-lit); border-radius: 2px; }
+.b3 .bar i { display: block; height: 100%; background: var(--b3-accent); border-radius: 2px; }
+
+.b3 .foot { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.3rem 0.8rem; font-size: 0.85em; }
+.b3 .digest { font-family: ui-monospace, Menlo, Consolas, monospace; word-break: break-all; }
+.b3 .digest.pending { opacity: 0.4; letter-spacing: 0.08em; }
+.b3 .ok { color: var(--b3-ok); }
+.b3 .bad { color: var(--b3-bad); font-weight: 600; }
+.b3 .foot .sub { margin-left: auto; }
