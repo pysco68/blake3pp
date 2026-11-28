@@ -485,6 +485,7 @@ for (blake3pp::arch a : blake3pp::available_arches())  // usable on this CPU
   std::cout << blake3pp::to_string(a) << ' ';          // best-first
 
 blake3pp::hasher pinned{blake3pp::arch::sse42};        // explicit variant
+auto d = blake3pp::hash(data, blake3pp::arch::sse42);  // the one-shots too
 assert(blake3pp::available_arches().front() == blake3pp::best_available());
 ```
 

@@ -419,35 +419,48 @@ inline const kernel_ops* detail::kernels(const hasher& h) noexcept {
   return h.ops_;
 }
 
-/// One-shot hash of a byte sequence on the best available variant.
+/// One-shot hash of a byte sequence.
 /// @param input  Any length.
-[[nodiscard]] digest hash(std::span<const std::byte> input) noexcept;
+/// @param a      The variant to run on, as hasher(arch) takes it: auto_detect,
+///               and a variant this CPU lacks, run on the best available.
+[[nodiscard]] digest hash(std::span<const std::byte> input,
+                          arch a = arch::auto_detect) noexcept;
 /// One-shot hash of a string's bytes.
 /// @param input  The bytes of the string, not including any terminator.
-[[nodiscard]] digest hash(std::string_view input) noexcept;
+/// @param a      The variant to run on.
+[[nodiscard]] digest hash(std::string_view input,
+                          arch a = arch::auto_detect) noexcept;
 
 /// One-shot keyed hash: the MAC/PRF of input under a 32-byte key.
 /// @param key    Exactly key_size bytes, enforced by the span extent.
 /// @param input  Any length.
+/// @param a      The variant to run on.
 [[nodiscard]] digest keyed_hash(std::span<const std::byte, key_size> key,
-                                std::span<const std::byte> input) noexcept;
+                                std::span<const std::byte> input,
+                                arch a = arch::auto_detect) noexcept;
 /// One-shot keyed hash of a string's bytes.
 /// @param key    Exactly key_size bytes.
 /// @param input  The bytes of the string.
+/// @param a      The variant to run on.
 [[nodiscard]] digest keyed_hash(std::span<const std::byte, key_size> key,
-                                std::string_view input) noexcept;
+                                std::string_view input,
+                                arch a = arch::auto_detect) noexcept;
 
 /// One-shot key derivation: 32 bytes derived from key_material, bound to a
 /// hardcoded, application-unique context (see hasher::derive_key).
 /// @param context       The domain-separation string; not a secret.
 /// @param key_material  The secret to derive from.
+/// @param a             The variant to run on.
 [[nodiscard]] digest derive_key(std::string_view context,
-                                std::span<const std::byte> key_material) noexcept;
+                                std::span<const std::byte> key_material,
+                                arch a = arch::auto_detect) noexcept;
 /// One-shot key derivation from a string's bytes.
 /// @param context       The domain-separation string; not a secret.
 /// @param key_material  The secret to derive from.
+/// @param a             The variant to run on.
 [[nodiscard]] digest derive_key(std::string_view context,
-                                std::string_view key_material) noexcept;
+                                std::string_view key_material,
+                                arch a = arch::auto_detect) noexcept;
 
 namespace detail {
 // Reduces a power-of-2 subtree (>= 2 complete chunks) to its root CV using

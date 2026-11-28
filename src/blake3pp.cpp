@@ -409,38 +409,38 @@ void parent_cv(const kern::kernel_ops* ops,
 }
 }  // namespace detail
 
-digest hash(std::span<const std::byte> input) noexcept {
-  hasher h;
+digest hash(std::span<const std::byte> input, arch a) noexcept {
+  hasher h{a};
   h.update_last(input);
   return h.finalize();
 }
 
-digest hash(std::string_view input) noexcept {
-  return hash(detail::bytes_of(input));
+digest hash(std::string_view input, arch a) noexcept {
+  return hash(detail::bytes_of(input), a);
 }
 
 digest keyed_hash(std::span<const std::byte, 32> key,
-                  std::span<const std::byte> input) noexcept {
-  hasher h = hasher::keyed(key);
+                  std::span<const std::byte> input, arch a) noexcept {
+  hasher h = hasher::keyed(key, a);
   h.update_last(input);
   return h.finalize();
 }
 
-digest keyed_hash(std::span<const std::byte, 32> key,
-                  std::string_view input) noexcept {
-  return keyed_hash(key, detail::bytes_of(input));
+digest keyed_hash(std::span<const std::byte, 32> key, std::string_view input,
+                  arch a) noexcept {
+  return keyed_hash(key, detail::bytes_of(input), a);
 }
 
 digest derive_key(std::string_view context,
-                  std::span<const std::byte> key_material) noexcept {
-  hasher h = hasher::derive_key(context);
+                  std::span<const std::byte> key_material, arch a) noexcept {
+  hasher h = hasher::derive_key(context, a);
   h.update_last(key_material);
   return h.finalize();
 }
 
-digest derive_key(std::string_view context,
-                  std::string_view key_material) noexcept {
-  return derive_key(context, detail::bytes_of(key_material));
+digest derive_key(std::string_view context, std::string_view key_material,
+                  arch a) noexcept {
+  return derive_key(context, detail::bytes_of(key_material), a);
 }
 
 std::optional<digest> digest::from_hex(std::string_view hex) noexcept {
