@@ -295,9 +295,6 @@ class stream_reader {
 #endif
 };
 
-// This process's standard input as a stream handle.
-[[nodiscard]] native_stream standard_input() noexcept;
-
 // What the driver is allowed to do with a stream.
 struct pipe_driver_options {
   // The alignment every short flush is rounded down to, in bytes: one

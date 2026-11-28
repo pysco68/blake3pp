@@ -168,10 +168,28 @@ change.
 standard library has a usable one and NVIDIA stdexec otherwise;
 beman.execution is never chosen by `auto` and needs the explicit
 `-DBLAKE3PP_EXECUTION_PROVIDER=beman` (it also needs C++23 or newer,
-which the project's C++20 presets cannot offer). `BLAKE3PP_SIZED_PARALLEL_SCHEDULER`
-(off by default) additionally builds `blake3pp::parallel_backend`, the
-sizable process-wide scheduler, and under beman builds its default
-backend out so the program keeps one definition of it.
+which the project's C++20 presets cannot offer).
+
+`BLAKE3PP_SIZED_PARALLEL_SCHEDULER` (`auto`, `ON` or `OFF`) builds
+`blake3pp::parallel_backend`, which sizes the process-wide scheduler
+([API](api.md)). `auto`, the default, builds it under beman when the
+toolchain has OS threads, and not otherwise:
+
+- **Under beman** it replaces beman's own default backend, which is then
+  built out, and `blake3pp::blake3pp` links it, so every program has one
+  backend and `--threads` sizes the pool as it does under stdexec. `OFF`
+  keeps beman's own backend, for a program that defines its own
+  replacement.
+- **Under stdexec** `ON` builds it for an executable that wants to size
+  blake3pp's process pool; the tools size their own pools without it.
+- **Under std::execution** it must be off.
+- **Without OS threads** (`BLAKE3PP_HAS_STD_THREAD` off, as on a
+  freestanding toolchain) it must be off: the backend is a thread pool.
+
+The installed package exports it as `blake3pp::parallel_backend`. A
+build directory configured before the option took `auto` holds `OFF`,
+its old default, and keeps it; it opts into the new default by
+reconfiguring with `-DBLAKE3PP_SIZED_PARALLEL_SCHEDULER=auto`.
 
 A configure reports every probe and the resolved choice regardless of
 whether either variable was touched:
@@ -181,6 +199,7 @@ whether either variable was touched:
 -- blake3pp: simd provider choice = auto
 -- blake3pp: BLAKE3PP_HAS_STD_SENDERS = no (polyfill path)
 -- blake3pp: execution provider = stdexec (BLAKE3PP_EXECUTION_PROVIDER=auto)
+-- blake3pp: sized parallel scheduler = OFF (BLAKE3PP_SIZED_PARALLEL_SCHEDULER=auto)
 ```
 
 and a running binary reports which provider it was actually built with,

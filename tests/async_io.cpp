@@ -24,6 +24,7 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -132,12 +133,68 @@ async::io_context_options tight() {
   return {.window_bytes = 64 * 1024,
           .queue_depth = 2,
           .windows = 2,
-          .direct_io = false};
+          .io = blake3pp::io_mode::buffered};
 }
 
 }  // namespace
 
+// Stand-in for boost::filesystem::path, as in tests/io.cpp: anything with
+// a native() the standard path accepts.
+struct fake_boost_path {
+  std::filesystem::path::string_type s;
+  const std::filesystem::path::string_type& native() const { return s; }
+};
+
 TEST_SUITE("async_io") {
+
+// The senders own the converted path: the foreign object is gone before
+// they run.
+TEST_CASE("the senders take a foreign path type") {
+  const auto content = pattern(3 * 64 * 1024 + 501, 12);
+  const temp_file f(content);
+  const blake3pp::digest want = blake3pp::hash(content);
+  async::io_context ctx(tight());
+  auto sched = blake3pp::get_parallel_scheduler();
+
+  auto hash = [&] {
+    const fake_boost_path bp{f.path.native()};
+    return async::async_hash_file(ctx, bp, sched);
+  }();
+  const auto hashed = async::sync_wait(ctx, std::move(hash));
+  REQUIRE(hashed.has_value());
+  CHECK(std::get<0>(*hashed) == want);
+
+  blake3pp::hasher h;
+  auto update = [&] {
+    const fake_boost_path bp{f.path.native()};
+    return async::async_update_file(ctx, h, bp, sched);
+  }();
+  CHECK(async::sync_wait(ctx, std::move(update)).has_value());
+  CHECK(h.finalize() == want);
+}
+
+// The per-call options hold only what the senders read, and the
+// blocking API's options do not convert to them, implicitly or
+// explicitly: a window size or a queue depth belongs to the context.
+// They stay aggregates, so designated initializers spell them.
+static_assert(std::is_aggregate_v<async::file_options>);
+static_assert(std::is_aggregate_v<async::hash_options>);
+static_assert(std::is_aggregate_v<async::many_files_options>);
+static_assert(!std::is_constructible_v<async::file_options,
+                                       blake3pp::file_io_options>);
+static_assert(!std::is_constructible_v<async::hash_options,
+                                       blake3pp::hash_file_options>);
+static_assert(!std::is_constructible_v<async::many_files_options,
+                                       blake3pp::file_io_options>);
+
+// The context's options keep the blocking structs' field order
+// (tests/io.cpp), without the fields a context does not take.
+[[maybe_unused]] constexpr async::io_context_options context_order{
+    .window_bytes = 1 << 20,
+    .queue_depth = 4,
+    .io = blake3pp::io_mode::buffered,
+    .submit = blake3pp::submit_mode::immediate,
+    .windows_api = blake3pp::windows_engine::iocp};
 
 TEST_CASE("a file hashes to the same digest through the async API") {
   const auto content = pattern(3 * 64 * 1024 + 501, 11);
@@ -856,12 +913,12 @@ TEST_CASE("arena_bytes sizes the window count") {
   async::io_context by_bytes({.window_bytes = 64 * 1024,
                               .queue_depth = 2,
                               .arena_bytes = 8 * 64 * 1024,
-                              .direct_io = false});
+                              .io = blake3pp::io_mode::buffered});
   CHECK(by_bytes.windows() == 8);
   async::io_context floor({.window_bytes = 64 * 1024,
                            .queue_depth = 4,
                            .arena_bytes = 64 * 1024,
-                           .direct_io = false});
+                           .io = blake3pp::io_mode::buffered});
   CHECK(floor.windows() == 4);  // never fewer than the queue depth
 }
 
@@ -1019,7 +1076,7 @@ TEST_CASE("the async digest matches the blocking one over many sizes") {
   async::io_context ctx({.window_bytes = 64 * 1024,
                          .queue_depth = 4,
                          .windows = 4,
-                         .direct_io = false});
+                         .io = blake3pp::io_mode::buffered});
   auto sched = blake3pp::get_parallel_scheduler();
 
   for (const std::size_t len : {std::size_t{1}, std::size_t{1024},

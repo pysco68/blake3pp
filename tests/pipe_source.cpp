@@ -971,6 +971,41 @@ TEST_CASE("update_stream compresses with the hasher's table") {
   CHECK(b3test::counting_kernels::chunks.load() >= len / 1024 * 9 / 10);
 }
 
+// The sequential form reads on the calling thread into a hasher in any
+// state: here one part-way through a chunk, which the scheduler form
+// refuses.
+TEST_CASE("the sequential update_stream reads a pipe to its end") {
+#if defined(__EMSCRIPTEN__)
+  MESSAGE("skipped: an Emscripten pipe never reports the end of the stream");
+  return;
+#endif
+  const auto head = pattern(1000, 7);
+  for (const std::size_t len :
+       {std::size_t{0}, std::size_t{1}, std::size_t{70'001},
+        std::size_t{3 * 1024 * 1024 + 17}}) {
+    for (const std::size_t chunk : {std::size_t{4096}, ~std::size_t{0}}) {
+      CAPTURE(len);
+      CAPTURE(chunk);
+      const auto bytes = pattern(len, 43);
+      os_pipe p;
+      REQUIRE(p.open());
+      std::thread producer([&p, &bytes, chunk] { p.produce(bytes, chunk); });
+      blake3pp::hasher h;
+      h.update(head);
+      std::error_code ec = std::make_error_code(std::errc::io_error);
+      const std::uint64_t n = blake3pp::update_stream(h, p.r, ec);
+      producer.join();
+      p.close_read();
+      CHECK(!ec);
+      CHECK(n == len);
+      blake3pp::hasher want;
+      want.update(head);
+      want.update(bytes);
+      CHECK(h.finalize() == want.finalize());
+    }
+  }
+}
+
 TEST_CASE("update_stream over a real pipe matches the sequential hasher") {
 #if defined(__EMSCRIPTEN__)
   // Emscripten's pipe is an in-memory emulation that answers EAGAIN to a
@@ -1011,19 +1046,15 @@ TEST_CASE("update_stream over a real pipe matches the sequential hasher") {
       }
       CHECK(r.short_flushes <= r.windows);
       CHECK(r.watch.caught + r.watch.slept <= r.watch.probes);
-      if (!r.watch.measured) {
-        CHECK(r.watch.probes == 0);
-      }
 #if defined(__linux__)
-      CHECK(r.stream_buffer_reported);
       CHECK(r.stream_buffer_bytes >= 64 * 1024);
-      CHECK(r.watch.measured);
+      CHECK(r.watch.probes > 0);
 #elif defined(__APPLE__)
-      CHECK_FALSE(r.stream_buffer_reported);
-      CHECK_FALSE(r.watch.measured);
+      CHECK(r.stream_buffer_bytes == 0);
+      CHECK(r.watch.probes == 0);
 #elif defined(_WIN32)
-      CHECK_FALSE(r.stream_buffer_reported);
-      CHECK_FALSE(r.watch.measured);
+      CHECK(r.stream_buffer_bytes == 0);
+      CHECK(r.watch.probes == 0);
       // The ask bound is learnt from reads that come back short, so a
       // stream this small may end before one does; when it has been
       // learnt it is a power of two, as read_ask_bound promises.
@@ -1220,6 +1251,15 @@ TEST_CASE("EINTR during a blocking read or watch is retried without losing bytes
   const pthread_t reader_thread = pthread_self();
   std::atomic<bool> done{false};
   std::atomic<unsigned> signals{0};
+  // Each signal is followed by a pause, so the reader can complete a
+  // call between interruptions. Unpaced, a signal can be pending again
+  // whenever the reader re-enters poll(), which can starve the reader
+  // before it sees the end of the stream.
+  const auto interrupt = [&] {
+    pthread_kill(reader_thread, SIGUSR1);
+    ++signals;
+    std::this_thread::sleep_for(std::chrono::microseconds(100));
+  };
   std::thread producer([&] {
     std::size_t at = 0;
     while (at < bytes.size()) {
@@ -1227,17 +1267,11 @@ TEST_CASE("EINTR during a blocking read or watch is retried without losing bytes
       const auto n = ::write(p.w, bytes.data() + at, want);
       REQUIRE(n > 0);
       at += static_cast<std::size_t>(n);
-      pthread_kill(reader_thread, SIGUSR1);
-      ++signals;
+      interrupt();
     }
     p.close_write();
-    // Paced, so the reader still reaches the end: an unpaced storm keeps
-    // a FreeBSD reader re-entering the handler and restarting poll() for
-    // minutes, under KVM as well as under emulation.
     while (!done.load()) {
-      pthread_kill(reader_thread, SIGUSR1);
-      ++signals;
-      std::this_thread::sleep_for(std::chrono::microseconds(100));
+      interrupt();
     }
   });
   blake3pp::hasher h;
@@ -1333,7 +1367,7 @@ TEST_CASE("a pipe whose writer vanished mid-stream ends with the bytes it sent, 
   p.close_read();
   CHECK(r.bytes == bytes.size());
   CHECK(h.finalize() == blake3pp::hash(bytes));
-  if (r.watch.measured) {
+  if (r.watch.probes > 0) {
     CHECK(r.watch.slept <= r.windows + 2);
   }
 }
@@ -1425,6 +1459,18 @@ TEST_CASE("a handle that names no stream is EBADF, not a wait") {
     });
     CHECK(thrown == std::errc::bad_file_descriptor);
     CHECK(reported == std::errc::bad_file_descriptor);
+    CHECK(h.count() == 0);
+    // The sequential forms refuse it the same way.
+    std::error_code seq_thrown;
+    try {
+      (void)blake3pp::update_stream(h, bad);
+    } catch (const std::system_error& e) {
+      seq_thrown = e.code();
+    }
+    std::error_code seq_reported;
+    CHECK(blake3pp::update_stream(h, bad, seq_reported) == 0);
+    CHECK(seq_thrown == std::errc::bad_file_descriptor);
+    CHECK(seq_reported == std::errc::bad_file_descriptor);
     CHECK(h.count() == 0);
     std::error_code from_reader;
     try {
@@ -1645,7 +1691,6 @@ TEST_CASE("a reader without a watch or an ask bound reports neither") {
   test_driver drv(scripted_reader{bytes, all_at_once(bytes.size())},
                   {.flush_quantum = 16 * 1024});
   const auto w = detail::watch_report_of(drv.reader());
-  CHECK_FALSE(w.measured);
   CHECK(w.probes == 0);
   CHECK(detail::read_ask_bound_of(drv.reader()) == drv.reader().read_bound());
   CHECK(drv.hands_over_early());
@@ -1807,6 +1852,12 @@ TEST_CASE("a hasher off the window grid cannot be streamed into") {
   CHECK_THROWS_AS(
       blake3pp::update_stream(h, p.r, blake3pp::get_parallel_scheduler()),
       std::logic_error);
+  // A broken precondition, which the error_code form reports as one.
+  std::error_code ec;
+  const blake3pp::stream_report r =
+      blake3pp::update_stream(h, p.r, blake3pp::get_parallel_scheduler(), ec);
+  CHECK(ec == std::errc::invalid_argument);
+  CHECK(r.bytes == 0);
   p.close_write();
   p.close_read();
 }

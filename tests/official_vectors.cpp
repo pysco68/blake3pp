@@ -97,6 +97,35 @@ TEST_CASE("every runnable arch and auto dispatch match the full vectors, all mod
   }
 }
 
+// The sequential one-shots take the variant as the multi-core ones do:
+// pinned to each runnable variant, every form gives the official digest.
+TEST_CASE("the one-shots pinned to every runnable arch match the vectors") {
+  constexpr std::string_view key_str = blake3pp::testvec::key;
+  const auto key =
+      std::as_bytes(std::span<const char, 32>{key_str.data(), 32});
+  constexpr std::string_view context = blake3pp::testvec::context;
+  for (const auto a : blake3pp::available_arches()) {
+    CAPTURE(arch_name(a));
+    for (const auto& c : blake3pp::testvec::cases) {
+      CAPTURE(c.input_len);
+      const auto input = make_input(c.input_len);
+      const std::string text(reinterpret_cast<const char*>(input.data()),
+                             input.size());
+      const std::string plain = std::string(c.hash).substr(0, 64);
+      const std::string keyed = std::string(c.keyed_hash).substr(0, 64);
+      const std::string derived = std::string(c.derive_key).substr(0, 64);
+      CHECK(blake3pp::hash(input, a).to_hex() == plain);
+      CHECK(blake3pp::hash(std::string_view(text), a).to_hex() == plain);
+      CHECK(blake3pp::keyed_hash(key, input, a).to_hex() == keyed);
+      CHECK(blake3pp::keyed_hash(key, std::string_view(text), a).to_hex() ==
+            keyed);
+      CHECK(blake3pp::derive_key(context, input, a).to_hex() == derived);
+      CHECK(blake3pp::derive_key(context, std::string_view(text), a)
+                .to_hex() == derived);
+    }
+  }
+}
+
 TEST_CASE("output_reader streams, seeks, and agrees with the digest") {
   blake3pp::hasher h;
   h.update("xof me");

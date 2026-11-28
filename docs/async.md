@@ -76,6 +76,19 @@ The first two also complete with `set_error(std::error_code)`,
 `set_error(std::exception_ptr)` or `set_stopped()`, and never with more
 than one of the four.
 
+Each sender's `opts` holds only what that call reads. The window
+geometry and the read mechanism belong to the context
+(`io_context_options`).
+
+| sender | `opts` | fields |
+|---|---|---|
+| `async_update_file` | `file_options` | `io` |
+| `async_hash_file` | `hash_options` | `a`, `mode`, `io` |
+| `async_update_files` | `many_files_options` | `in_flight`, `io` |
+
+A per-call `io_mode::buffered` overrides the context's `io_mode::direct`;
+a per-call `io_mode::direct` leaves the context's choice in place.
+
 `async_update_file` is the primitive: the hasher keeps its mode, so
 keyed and `derive_key` hashers work exactly as they do everywhere else,
 and several files can go into one hasher in sequence.
@@ -92,7 +105,7 @@ over a list of files:
 
 ```cpp
 auto work = blake3pp::async::async_update_files(
-    ctx, paths, sched, {.io = io_opts},
+    ctx, paths, sched, {.io = io_opts.io},
     [&](std::size_t) { return blake3pp::make_hasher(io_opts); },
     [&](std::size_t i, blake3pp::hasher& h, const blake3pp::async::file_outcome& o) noexcept {
       if (o.ok()) print(i, h.finalize()); else report(i, o);
@@ -150,7 +163,7 @@ blake3pp::async::io_context ctx({
     .window_bytes = 8 * 1024 * 1024,  // per window
     .queue_depth  = 4,                // windows ONE operation may hold
     .windows      = 16,               // windows in the shared arena
-    .direct_io    = true});
+    .io           = blake3pp::io_mode::direct});
 ```
 
 The arena is `windows * window_bytes`, allocated once. Its pages are not
@@ -188,8 +201,8 @@ Tracing ([Performance tracing](tracing.md)) is an argument of the senders
 rather than an option: `async_update_file(ctx, h, path, sched, opts,
 blake3pp::buffer_tracer{&trace})`, and the same last argument on
 `async_hash_file` and `async_update_files`. The default records nothing
-at no cost, and `file_io_options::trace` is not consulted on this path,
-because the tracer is part of the operation state's type.
+at no cost. The tracer is an argument because it is part of the
+operation state's type.
 
 Two things may still change:
 

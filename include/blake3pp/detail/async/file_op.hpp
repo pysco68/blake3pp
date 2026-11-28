@@ -66,13 +66,13 @@ class update_file_op final : public pipeline_node {
   // nothing else may touch it while this runs.
   update_file_op(basic_io_context<Budget>& ctx, hasher& h,
                  std::filesystem::path path, Sched sched,
-                 const file_io_options& opts, Tracer tracer,
+                 const file_options& opts, Tracer tracer,
                  std::uint32_t file_index, Receiver r)
       : ctx_(&ctx),
         h_(&h),
         path_(std::move(path)),
         sched_(std::move(sched)),
-        opts_(opts),
+        direct_io_(opts.io == io_mode::direct),
         tracer_(tracer),
         file_index_(file_index),
         rcvr_(std::move(r)) {}
@@ -80,14 +80,14 @@ class update_file_op final : public pipeline_node {
   // Over a hasher of its own, built from the call's options and
   // finalized into the value this completes with.
   update_file_op(basic_io_context<Budget>& ctx, std::filesystem::path path,
-                 Sched sched, const hash_file_options& opts, Tracer tracer,
+                 Sched sched, const hash_options& opts, Tracer tracer,
                  std::uint32_t file_index, Receiver r)
       : ctx_(&ctx),
-        own_h_(blake3pp::detail::make_hasher(opts, blake3pp::detail::resolve(opts.a))),
+        own_h_(blake3pp::detail::make_hasher(opts.mode, opts.a)),
         h_(&*own_h_),
         path_(std::move(path)),
         sched_(std::move(sched)),
-        opts_(opts),
+        direct_io_(opts.io == io_mode::direct),
         tracer_(tracer),
         file_index_(file_index),
         rcvr_(std::move(r)) {}
@@ -143,7 +143,7 @@ class update_file_op final : public pipeline_node {
       const io_context_options& cfg = ctx_->options();
       plan_ = blake3pp::detail::plan_pipeline(
           h_->count(), cfg.window_bytes, cfg.queue_depth,
-          cfg.direct_io && opts_.direct_io,
+          cfg.io == io_mode::direct && direct_io_,
           size_ec ? 0 : static_cast<std::uint64_t>(size));
       file_.emplace(ctx_->driver(), path_, plan_.direct_io);
       scope_.emplace(*h_, ctx_->host(), *file_, sched_, plan_,
@@ -253,7 +253,7 @@ class update_file_op final : public pipeline_node {
   hasher* h_;
   std::filesystem::path path_;
   Sched sched_;
-  file_io_options opts_;
+  bool direct_io_;
   Tracer tracer_;
   std::uint32_t file_index_;
   Receiver rcvr_;

@@ -12,10 +12,12 @@
 #include <initializer_list>
 #include <ios>
 #include <limits>
+#include <new>
 #include <optional>
 #include <ostream>
 #include <span>
 #include <string>
+#include <stdexcept>
 #include <string_view>
 #include <system_error>
 #include <thread>
@@ -108,7 +110,7 @@ TEST_CASE("hash_file matches in-memory hash across size classes") {
     const auto expected = blake3pp::hash(content);
     CHECK(blake3pp::hash_file(f.path) == expected);  // fs::path overload
     CHECK(blake3pp::hash_file(f.path, small_windows) == expected);
-    CHECK(blake3pp::hash_file(f.path, {.direct_io = false}) == expected);
+    CHECK(blake3pp::hash_file(f.path, {.io = blake3pp::io_mode::buffered}) == expected);
   }
 }
 
@@ -854,12 +856,13 @@ TEST_CASE("missing file throws system_error") {
 TEST_CASE("a traced sequential update_file names its read backend") {
   const auto content = make_input(1024 * 1024 + 3);
   const temp_file f(content);
-  for (const bool async : {true, false}) {
-    CAPTURE(async);
+  for (const auto engine :
+       {blake3pp::engine_mode::async, blake3pp::engine_mode::sync}) {
+    CAPTURE(engine);
     std::vector<blake3pp::window_record> windows(64);
     blake3pp::trace_buffer trace(windows, std::span<blake3pp::agent_record>{});
     blake3pp::hasher h;
-    blake3pp::update_file(h, f.path, {.async = async, .trace = &trace});
+    blake3pp::update_file(h, f.path, {.engine = engine, .trace = &trace});
     CHECK(h.finalize() == blake3pp::hash(content));
     CHECK_FALSE(blake3pp::read_backend(trace.driver()).empty());
   }
@@ -903,7 +906,7 @@ TEST_CASE("probe_file_io reports the open mode and the rung without reading") {
   const auto ps = blake3pp::probe_file_io(fs.path);
   MESSAGE("small: " << ps.backend);
   CHECK(ps.file_bytes == small.size());
-  CHECK(!ps.direct_io);
+  CHECK(ps.io == blake3pp::io_mode::buffered);
   CHECK(ps.windows == 1);
   CHECK(ps.backend.find("direct") == std::string::npos);
   CHECK(ps.backend.find("nocache") == std::string::npos);
@@ -911,7 +914,7 @@ TEST_CASE("probe_file_io reports the open mode and the rung without reading") {
   const auto pl = blake3pp::probe_file_io(fl.path);
   MESSAGE("large: " << pl.backend);
   CHECK(pl.file_bytes == large.size());
-  CHECK(pl.direct_io);
+  CHECK(pl.io == blake3pp::io_mode::direct);
   CHECK(pl.window_bytes == blake3pp::detail::rounded_window_bytes(
                                blake3pp::file_io_options{}.window_bytes));
   CHECK(pl.reads_in_flight == blake3pp::detail::clamp_queue_depth(
@@ -920,8 +923,9 @@ TEST_CASE("probe_file_io reports the open mode and the rung without reading") {
   CHECK(!pl.backend.empty());
 
   // The caller's refusal is final, whatever the size.
-  const auto pb = blake3pp::probe_file_io(fl.path, {.direct_io = false});
-  CHECK(!pb.direct_io);
+  const auto pb =
+      blake3pp::probe_file_io(fl.path, {.io = blake3pp::io_mode::buffered});
+  CHECK(pb.io == blake3pp::io_mode::buffered);
   CHECK(pb.backend.find("direct") == std::string::npos);
 
   // The geometry is the plan's: a request is rounded as the pipeline
@@ -1158,7 +1162,8 @@ TEST_CASE("a probe's engine token is the name best_io_engine() gives") {
   const auto small = make_input(100 * 1000);
   const temp_file fsm(small);
   CHECK(engine_token(blake3pp::probe_file_io(fsm.path).backend) == expected);
-  CHECK(engine_token(blake3pp::probe_file_io(fl.path, {.direct_io = false})
+  CHECK(engine_token(blake3pp::probe_file_io(
+                         fl.path, {.io = blake3pp::io_mode::buffered})
                          .backend) == expected);
 
   // The write side names itself from the same table. It is held to the
@@ -1688,16 +1693,24 @@ TEST_CASE("finish() lands every byte on the stdio backend") {
 }
 
 // Stand-in for boost::filesystem::path: satisfies the foreign_path concept
-// structurally, which is exactly how a real boost path would enter.
+// structurally, which is exactly how a real boost path would enter. It
+// holds the native string type, so Windows exercises the wide path.
 struct fake_boost_path {
-  std::string s;
-  const std::string& native() const { return s; }
+  std::filesystem::path::string_type s;
+  const std::filesystem::path::string_type& native() const { return s; }
+};
+
+// A foreign path whose conversion fails, for the error_code forms.
+struct throwing_path {
+  const std::filesystem::path::string_type& native() const {
+    throw std::bad_alloc();
+  }
 };
 
 TEST_CASE("foreign path-like types (boost::filesystem shape) forward") {
   const auto content = make_input(128 * 1024 + 7);
   const temp_file f(content);
-  const fake_boost_path bp{f.path.string()};
+  const fake_boost_path bp{f.path.native()};
   const auto expected = blake3pp::hash(content);
   CHECK(blake3pp::hash_file(bp) == expected);
   std::error_code ec;
@@ -1724,6 +1737,226 @@ TEST_CASE("foreign path-like types (boost::filesystem shape) forward") {
   blake3pp::update_file(h, bp, blake3pp::get_parallel_scheduler(), fec);
   CHECK(!fec);
   CHECK(h.finalize() == expected);
+}
+
+// Every write form takes a foreign path too, and so does the probe: each
+// form writes the same generated stream to a fresh file, which hashes to
+// its digest. The error_code forms clear a seeded ec, and report a failed
+// path conversion through it.
+TEST_CASE("foreign path-like types write and probe files") {
+  // What the concept admits: a type with a native() the standard path
+  // accepts, and not the standard path or the string types it is built
+  // from, which keep their own overloads.
+  static_assert(blake3pp::detail::foreign_path<fake_boost_path>);
+  static_assert(!blake3pp::detail::foreign_path<std::filesystem::path>);
+  static_assert(!blake3pp::detail::foreign_path<std::string>);
+  static_assert(!blake3pp::detail::foreign_path<const char*>);
+  constexpr std::uint64_t size = 300 * 1024 + 11;
+  const auto gen = [](std::span<std::byte> out, std::uint64_t off) {
+    for (std::size_t i = 0; i < out.size(); ++i) {
+      out[i] = static_cast<std::byte>((off + i) % 251);
+    }
+  };
+  // The open-length forms end the file at a short fill.
+  const auto bounded = [&](std::span<std::byte> out,
+                           std::uint64_t off) -> std::size_t {
+    const auto n = static_cast<std::size_t>(
+        std::min<std::uint64_t>(out.size(), size - off));
+    gen(out.first(n), off);
+    return n;
+  };
+  std::vector<std::byte> stream(size);
+  gen(stream, 0);
+  const auto expected = blake3pp::hash(stream);
+  auto sched = blake3pp::get_parallel_scheduler();
+  const auto seeded = [] { return std::make_error_code(std::errc::io_error); };
+
+  const auto writes = [&](const auto& write) {
+    const b3test::temp_path out;
+    write(fake_boost_path{out.path.native()});
+    CHECK(blake3pp::hash_file(out.path) == expected);
+  };
+  writes([&](const fake_boost_path& p) { blake3pp::write_file(p, size, gen); });
+  writes([&](const fake_boost_path& p) { blake3pp::write_file(p, bounded); });
+  writes([&](const fake_boost_path& p) {
+    std::error_code ec = seeded();
+    blake3pp::write_file(p, size, gen, ec);
+    CHECK(!ec);
+  });
+  writes([&](const fake_boost_path& p) {
+    std::error_code ec = seeded();
+    blake3pp::write_file(p, bounded, ec);
+    CHECK(!ec);
+  });
+  writes([&](const fake_boost_path& p) {
+    blake3pp::write_file(p, size, gen, sched);
+  });
+  writes([&](const fake_boost_path& p) {
+    std::error_code ec = seeded();
+    blake3pp::write_file(p, size, gen, sched, ec);
+    CHECK(!ec);
+  });
+
+  const b3test::temp_path out;
+  blake3pp::write_file(out.path, size, gen);
+  const fake_boost_path bp{out.path.native()};
+  CHECK(blake3pp::probe_file_io(bp).file_bytes == size);
+  std::error_code ec = seeded();
+  CHECK(blake3pp::probe_file_io(bp, ec).file_bytes == size);
+  CHECK(!ec);
+
+  const throwing_path bad;
+  ec.clear();
+  blake3pp::write_file(bad, size, gen, ec);
+  CHECK(ec);
+  ec.clear();
+  blake3pp::write_file(bad, bounded, ec);
+  CHECK(ec);
+  ec.clear();
+  blake3pp::write_file(bad, size, gen, sched, ec);
+  CHECK(ec);
+}
+
+// The options structs declare the fields they share in one order, so one
+// designated spelling compiles for reading, hashing and writing alike;
+// io_context_options follows it too (tests/async_io.cpp). Compiling is
+// the check.
+// What a generator throws is the caller's: the error_code forms let it
+// through as it was thrown, whatever its type, rather than map it to a
+// code. A bad_alloc and a logic_error are the cases a mapping by type
+// would have caught.
+TEST_CASE("the error_code write forms let a generator's exception through") {
+  struct generator_failed {
+    int code;
+  };
+  constexpr std::uint64_t size = 3 * 64 * 1024 + 5;
+  auto sched = blake3pp::get_parallel_scheduler();
+  const b3test::temp_path out;
+  const fake_boost_path bp{out.path.native()};
+  const auto throws = [](auto exception) {
+    return [exception](std::span<std::byte>, std::uint64_t) {
+      throw exception;
+    };
+  };
+  const auto throws_bounded = [](auto exception) {
+    return [exception](std::span<std::byte>, std::uint64_t) -> std::size_t {
+      throw exception;
+    };
+  };
+  std::error_code ec = std::make_error_code(std::errc::io_error);
+
+  CHECK_THROWS_AS(
+      blake3pp::write_file(out.path, size, throws(generator_failed{7}), ec),
+      generator_failed);
+  CHECK_THROWS_AS(blake3pp::write_file(out.path,
+                                       throws_bounded(generator_failed{7}), ec),
+                  generator_failed);
+  CHECK_THROWS_AS(blake3pp::write_file(out.path, size,
+                                       throws(generator_failed{7}), sched, ec),
+                  generator_failed);
+  CHECK_THROWS_AS(
+      blake3pp::write_file(bp, size, throws(generator_failed{7}), ec),
+      generator_failed);
+  CHECK_THROWS_AS(
+      blake3pp::write_file(bp, throws_bounded(generator_failed{7}), ec),
+      generator_failed);
+  CHECK_THROWS_AS(
+      blake3pp::write_file(bp, size, throws(generator_failed{7}), sched, ec),
+      generator_failed);
+  CHECK_THROWS_AS(
+      blake3pp::write_file(out.path, size, throws(std::out_of_range("gen")),
+                           ec),
+      std::out_of_range);
+  CHECK_THROWS_AS(blake3pp::write_file(out.path, size,
+                                       throws(std::bad_alloc()), sched, ec),
+                  std::bad_alloc);
+
+  // A system_error of the generator's keeps its code, and ec is left
+  // cleared.
+  ec = std::make_error_code(std::errc::io_error);
+  try {
+    blake3pp::write_file(
+        out.path, size,
+        throws(std::system_error(
+            std::make_error_code(std::errc::no_space_on_device))),
+        ec);
+    FAIL("the generator's system_error did not propagate");
+  } catch (const std::system_error& e) {
+    CHECK(e.code() == std::errc::no_space_on_device);
+  }
+  CHECK(!ec);
+
+  // An open-length generator's result whose conversion to the byte count
+  // throws is the generator's too.
+  struct throwing_count {
+    explicit(false) operator std::size_t() const {
+      throw std::length_error("count");
+    }
+  };
+  const auto proxy = [](std::span<std::byte>, std::uint64_t) {
+    return throwing_count{};
+  };
+  CHECK_THROWS_AS(blake3pp::write_file(out.path, proxy, ec),
+                  std::length_error);
+}
+
+// A foreign path's native() is the caller's code: what it throws leaves
+// the error_code forms, which are no longer noexcept for that reason,
+// unless it is one of the types they map.
+TEST_CASE("a foreign path whose native() throws propagates from the ec forms") {
+  struct refusing_path {
+    const std::filesystem::path::string_type& native() const {
+      throw std::runtime_error("no native form");
+    }
+  };
+  const refusing_path p;
+  blake3pp::hasher h;
+  std::error_code ec;
+  CHECK_THROWS_AS(blake3pp::update_file(h, p, ec), std::runtime_error);
+  CHECK_THROWS_AS((void)blake3pp::hash_file(p, ec), std::runtime_error);
+  CHECK_THROWS_AS((void)blake3pp::probe_file_io(p, ec), std::runtime_error);
+  static_assert(!noexcept(blake3pp::hash_file(p, ec)));
+  // throwing_path's bad_alloc is a mapped type.
+  CHECK(blake3pp::hash_file(throwing_path{}, ec) == blake3pp::digest{});
+  CHECK(ec == std::errc::not_enough_memory);
+}
+
+// The I/O choices are enums, each its own type: a positional
+// initializer of booleans, which once meant whatever the field order
+// said, no longer compiles.
+static_assert(!std::is_constructible_v<blake3pp::file_write_options,
+                                       std::size_t, unsigned, bool, bool>);
+static_assert(!std::is_constructible_v<blake3pp::file_io_options,
+                                       std::size_t, unsigned, bool>);
+static_assert(!std::is_convertible_v<bool, blake3pp::io_mode>);
+static_assert(!std::is_convertible_v<blake3pp::submit_mode,
+                                     blake3pp::engine_mode>);
+
+TEST_CASE("the options structs share one field order") {
+  [[maybe_unused]] const blake3pp::file_io_options read{
+      .window_bytes = 1 << 20,
+      .queue_depth = 4,
+      .io = blake3pp::io_mode::buffered,
+      .submit = blake3pp::submit_mode::immediate,
+      .engine = blake3pp::engine_mode::sync,
+      .windows_api = blake3pp::windows_engine::iocp,
+      .trace = nullptr};
+  [[maybe_unused]] const blake3pp::hash_file_options hash{
+      .window_bytes = 1 << 20,
+      .queue_depth = 4,
+      .io = blake3pp::io_mode::buffered,
+      .submit = blake3pp::submit_mode::immediate,
+      .engine = blake3pp::engine_mode::sync,
+      .windows_api = blake3pp::windows_engine::iocp,
+      .trace = nullptr};
+  [[maybe_unused]] const blake3pp::file_write_options write{
+      .window_bytes = 1 << 20,
+      .queue_depth = 4,
+      .io = blake3pp::io_mode::buffered,
+      .submit = blake3pp::submit_mode::immediate,
+      .engine = blake3pp::engine_mode::sync,
+      .windows_api = blake3pp::windows_engine::iocp,
+      .trace = nullptr};
 }
 
 TEST_CASE("digest hex round trip and std::format") {

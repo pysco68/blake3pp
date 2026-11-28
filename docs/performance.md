@@ -735,7 +735,7 @@ one: on the stripe the 64 MiB row itself spans 38.7 to 41.1 across qd 4 to
 32. The four devices are three Linux hosts and one Mac; no Windows machine
 has an `--io-sweep` capture.
 
-The runs, all with the default `offload_submit`: Scaleway EM-L520E
+The runs, all with the default `submit_mode::offload`: Scaleway EM-L520E
 four-drive stripe on kernel 7.0, 32 GiB file, 2026-09-15; GCP
 z3-highmem-22-highlssd, 8 GiB, 2026-09-11; Hetzner ccx63 local disk, 8 GiB,
 2026-09-23; Apple M4 Max internal SSD, 8 GiB, 2026-09-15. A fifth device, a
@@ -753,8 +753,8 @@ cell:
 | 64 MiB x qd 4 | 51.0 | 41.0 (80%) | 35.8 raw, 22.2 hashed |
 | 128 MiB x qd 8 | 53.0 | 44.2 (83%) | 35.1 raw, 21.7 hashed |
 
-The third column is `offload_submit` turned off, and it is the reason the
-option defaults on. Issuing a 64 MiB direct read costs 1.5-1.9 ms of
+The third column is `submit_mode::immediate`, and it is the reason
+`submit_mode::offload` is the default. Issuing a 64 MiB direct read costs 1.5-1.9 ms of
 pinning, splitting and queueing on kernel 7.0; inline, the thread that pays
 it is also the thread waiting for the hash, which halves the pipeline, and
 asking io_uring for the hand-off restores it. The sweep run on the same

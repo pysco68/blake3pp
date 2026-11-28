@@ -55,7 +55,7 @@ namespace ex = blake3pp::ex;
   async::io_context ctx({.window_bytes = 64 * 1024,
                          .queue_depth = 2,
                          .windows = 2,
-                         .direct_io = false});
+                         .io = blake3pp::io_mode::buffered});
   b3test::linkage_result out;
   auto op = ex::connect(
       async::async_hash_file(ctx, path, blake3pp::get_parallel_scheduler()),

@@ -92,6 +92,7 @@ nav:
       - parallel_backend.hpp: reference/parallel_backend.md
       - trace.hpp: reference/trace.md
       - dispatch.hpp: reference/dispatch.md
+      - kernel.hpp: reference/kernel.md
   - Building:
       - Building: building.md
       - Integration: integration.md

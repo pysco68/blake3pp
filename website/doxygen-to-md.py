@@ -23,7 +23,7 @@ PRIVATE_NS = ("blake3pp::detail", "blake3pp::kern", "blake3pp::ex", "stdexec")
 HEADER_ORDER = [
     "blake3pp.hpp", "core.hpp", "io.hpp", "async_io.hpp", "async_context.hpp",
     "parallel.hpp", "parallel_io.hpp", "parallel_backend.hpp", "trace.hpp",
-    "dispatch.hpp",
+    "dispatch.hpp", "kernel.hpp",
 ]
 
 # The order sections appear in, most-used first; anything unlisted follows.

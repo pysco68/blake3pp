@@ -13,6 +13,8 @@
 /// @code{.unparsed}
 /// <blake3pp/core.hpp>        digest, hasher, one-shot hash()
 /// <blake3pp/dispatch.hpp>    arch enum, introspection (pulled in by core)
+/// <blake3pp/kernel.hpp>      the kernel table, for running the library on
+///                            kernels of your own
 /// <blake3pp/parallel.hpp>    multi-core hash(), parallel_hasher, XOF fill()
 ///                            (brings in the sender/receiver machinery)
 /// <blake3pp/io.hpp>          update_file(), hash_file() and the direct-I/O
@@ -32,6 +34,7 @@
 
 #include <blake3pp/core.hpp>
 #include <blake3pp/dispatch.hpp>
+#include <blake3pp/kernel.hpp>
 #include <blake3pp/parallel.hpp>
 #if BLAKE3PP_WITH_IO
 #include <blake3pp/async_io.hpp>

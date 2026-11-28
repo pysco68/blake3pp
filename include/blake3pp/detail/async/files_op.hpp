@@ -54,7 +54,7 @@ class update_files_op final : public pipeline_node {
   using operation_state_concept =
       blake3pp::detail::ex_compat::operation_state_tag;
   using child_sender =
-      update_file_sender<Budget, Sched, void, file_io_options, Tracer>;
+      update_file_sender<Budget, Sched, void, file_options, Tracer>;
 
   update_files_op(basic_io_context<Budget>& ctx,
                   std::span<const std::filesystem::path> paths, Sched sched,
@@ -223,8 +223,8 @@ class update_files_op final : public pipeline_node {
     operator child_op() const {
       return blake3pp::ex::connect(
           child_sender(*op->ctx_, &*s->h, op->paths_[s->index], op->sched_,
-                       op->opts_.io, op->tracer_,
-                       trace_file_id(s->index)),
+                       file_options{.io = op->opts_.io},
+                       op->tracer_, trace_file_id(s->index)),
           child_receiver{op, s});
     }
   };

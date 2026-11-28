@@ -20,12 +20,12 @@
 ///
 /// This header is free of any execution-provider dependency: core.hpp,
 /// dispatch.hpp and io.hpp compile against the standard library alone.
-/// Reads still overlap hashing here (the reader is asynchronous); what is
-/// sequential is the compute. The scheduler-taking overloads, which fan
-/// each window out over cores, and update_stream() for pipes and standard
-/// input live in parallel_io.hpp, which, like parallel.hpp and
-/// async_io.hpp, needs an execution provider (stdexec, beman or
-/// std::execution).
+/// File reads still overlap hashing here (the file reader is
+/// asynchronous); what is sequential is the compute. update_stream()
+/// reads a pipe or standard input on the calling thread. The
+/// scheduler-taking overloads, which fan each window out over cores, live
+/// in parallel_io.hpp, which, like parallel.hpp and async_io.hpp, needs an
+/// execution provider (stdexec, beman or std::execution).
 ///
 /// std::filesystem::path is the path currency throughout (string literals
 /// and std::string convert implicitly). Each entry point follows the
@@ -38,9 +38,12 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <filesystem>
+#include <new>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -55,6 +58,51 @@
 namespace blake3pp {
 
 class trace_buffer;
+
+/// How a file's bytes travel between the device and memory.
+enum class io_mode : std::uint8_t {
+  /// Past the page cache where the platform supports it, and through it
+  /// where it does not.
+  direct,
+  /// Through the page cache.
+  buffered,
+};
+
+/// Where io_uring issues a request. Ignored where the platform has no
+/// such notion.
+enum class submit_mode : std::uint8_t {
+  /// On the kernel's I/O worker threads (IOSQE_ASYNC).
+  offload,
+  /// Inside the submit call, on the submitting thread.
+  immediate,
+};
+
+/// Whether transfers go to the platform's asynchronous engine.
+enum class engine_mode : std::uint8_t {
+  /// Queued asynchronously where the platform offers it.
+  async,
+  /// Synchronous calls on a few I/O threads of the library's own, which
+  /// is what a platform without an async engine does anyway.
+  sync,
+};
+
+/// Which Windows engine asynchronous transfers use.
+enum class windows_engine : std::uint8_t {
+  /// The I/O ring (Windows 11, `ioringapi.h`) where the machine has one,
+  /// and the completion port where it does not.
+  ioring,
+  /// The completion port.
+  iocp,
+};
+
+/// How a Windows write keeps NTFS from zeroing ahead of it; see
+/// file_write_options::allocation.
+enum class ntfs_allocation : std::uint8_t {
+  /// The file is sparse for the duration of the run.
+  sparse,
+  /// The valid data length is set to the preallocation up front.
+  valid_data,
+};
 
 /// The pipeline's knobs: what update_file() takes. The hasher it streams
 /// into already carries the SIMD variant and the mode.
@@ -80,33 +128,29 @@ struct file_io_options {
   /// smaller windows within the same 128 MiB. docs/pipeline.md carries the
   /// measurement.
   unsigned queue_depth = detail::default_queue_depth;
-  /// Bypass the page cache where the platform supports it; degrades to
-  /// buffered reads where it does not. A file below 512 KiB
-  /// (detail::min_pipeline_bytes) is read through the page cache either
-  /// way: it runs without the pipeline, and buffered is the faster read
-  /// there, by 5-10% on a four-drive PCIe 5 stripe (the figures are at
-  /// detail::min_pipeline_bytes).
-  bool direct_io = true;
-  /// Issue each read on the kernel's I/O worker threads instead of inline
-  /// in the submitting thread (Linux: io_uring's IOSQE_ASYNC). Issuing a
-  /// large direct read costs real CPU time, and inline it is paid by the
-  /// thread that also drives the hash; kernels since 6.x issue inline
-  /// whenever they can, so this asks for the hand-off explicitly. Ignored
-  /// where the platform has no such notion.
-  bool offload_submit = true;
-  /// Queue reads asynchronously where the platform offers it. Off performs
-  /// them synchronously on a few I/O threads of the library's own, which
-  /// is what a platform with no async engine does anyway. The engines this
-  /// gives up are the ones is_async() marks; for a given build,
-  /// compiled_io_engines() filtered by is_async() names them. Which rung
-  /// was engaged is reported after the fact: read_backend(trace.driver())
-  /// for a read, write_report::backend for a write.
-  bool async = true;
-  /// Windows: prefer the I/O ring (Windows 11, `ioringapi.h`) over the
-  /// completion port where the machine has one. Off selects the port,
-  /// which is also what a machine without a ring gets; the engaged rung
-  /// is reported after the fact and names which one ran.
-  bool ioring = true;
+  /// io_mode::direct bypasses the page cache where the platform supports
+  /// it, and degrades to buffered reads where it does not. A file below
+  /// 512 KiB (detail::min_pipeline_bytes) is read through the page cache
+  /// either way: it runs without the pipeline, and buffered is the faster
+  /// read there, by 5-10% on a four-drive PCIe 5 stripe (the figures are
+  /// at detail::min_pipeline_bytes).
+  io_mode io = io_mode::direct;
+  /// submit_mode::offload issues each read on the kernel's I/O worker
+  /// threads instead of inside the submit call (Linux: io_uring's
+  /// IOSQE_ASYNC). Issuing a large direct read costs real CPU time, and
+  /// immediate submission pays it on the thread that also drives the
+  /// hash; kernels since 6.x issue inline whenever they can, so offload
+  /// asks for the hand-off explicitly.
+  submit_mode submit = submit_mode::offload;
+  /// engine_mode::sync gives up the engines is_async() marks; for a given
+  /// build, compiled_io_engines() filtered by is_async() names them. Which
+  /// rung was engaged is reported after the fact:
+  /// read_backend(trace.driver()) for a read, write_report::backend for a
+  /// write.
+  engine_mode engine = engine_mode::async;
+  /// Windows only; see windows_engine. The engaged rung is reported after
+  /// the fact and names which one ran.
+  windows_engine windows_api = windows_engine::ioring;
   /// Where to record per-window timing (<blake3pp/trace.hpp>); nullptr
   /// records nothing, at the cost of one branch per window.
   ///
@@ -203,17 +247,14 @@ struct hash_file_options {
   /// Windows in flight at once, four by default; clamped to [2, 256]; see
   /// file_io_options.
   unsigned queue_depth = detail::default_queue_depth;
-  /// Bypass the page cache where the platform supports it; see
-  /// file_io_options for the small-file exception.
-  bool direct_io = true;
-  /// Issue reads on the kernel's I/O worker threads; see file_io_options.
-  bool offload_submit = true;
-  /// Queue reads asynchronously where the platform offers it; see
-  /// file_io_options.
-  bool async = true;
-  /// Windows: prefer the I/O ring over the completion port; see
-  /// file_io_options.
-  bool ioring = true;
+  /// See file_io_options, for the small-file exception too.
+  io_mode io = io_mode::direct;
+  /// See file_io_options.
+  submit_mode submit = submit_mode::offload;
+  /// See file_io_options.
+  engine_mode engine = engine_mode::async;
+  /// See file_io_options.
+  windows_engine windows_api = windows_engine::ioring;
   /// Plain, keyed or key-derivation mode: `hash_mode::keyed(key)` or
   /// `hash_mode::derive_key(context)`, named as hasher spells them.
   ///
@@ -230,47 +271,77 @@ struct hash_file_options {
   constexpr operator file_io_options() const noexcept {
     return {.window_bytes = window_bytes,
             .queue_depth = queue_depth,
-            .direct_io = direct_io,
-            .offload_submit = offload_submit,
-            .async = async,
-            .ioring = ioring,
+            .io = io,
+            .submit = submit,
+            .engine = engine,
+            .windows_api = windows_api,
             .trace = trace};
   }
 };
 
 namespace detail {
 
-inline hasher make_hasher(const hash_file_options& opts,
-                          const kern::kernel_ops* ops) noexcept {
-  switch (opts.mode.which()) {
+inline hasher make_hasher(const hash_mode& mode, arch a) noexcept {
+  switch (mode.which()) {
     case hash_mode::kind::keyed:
-      return hasher::keyed(opts.mode.key(), ops);
+      return hasher::keyed(mode.key(), a);
     case hash_mode::kind::derive_key:
-      return hasher::derive_key(opts.mode.context(), ops);
+      return hasher::derive_key(mode.context(), a);
     case hash_mode::kind::plain:
       break;
   }
-  return hasher{ops};
+  return hasher{a};
 }
 
-// The body of every std::error_code overload: ec is cleared, then set
-// from the std::system_error the throwing form raises. Anything else
-// escaping the pipeline reads as not_enough_memory: a setup allocation (the
-// buffer ring, the queue), whatever an execution provider raises, or a write
-// generator's own exception, none of which this seam can tell apart. A
-// caller that needs to know takes the throwing form. Value-returning callers
-// get a default-constructed result on failure.
+// An exception thrown by the caller's own callback, on its way out of an
+// error_code overload. Those overloads report the library's failures; what
+// a generator throws is the caller's, and leaves them as it was thrown.
+struct callback_exception {
+  std::exception_ptr inner;
+};
+
+// fill, with whatever it throws carried as a callback_exception. An
+// open-length generator's result is converted to the byte count inside,
+// so a conversion that throws is the generator's too.
+template <class Fill>
+[[nodiscard]] auto passing_exceptions(Fill& fill) noexcept {
+  return [&fill](std::span<std::byte> out, std::uint64_t offset) {
+    try {
+      if constexpr (std::is_void_v<std::invoke_result_t<
+                        Fill&, std::span<std::byte>, std::uint64_t>>) {
+        fill(out, offset);
+      } else {
+        return static_cast<std::size_t>(fill(out, offset));
+      }
+    } catch (...) {
+      throw callback_exception{std::current_exception()};
+    }
+  };
+}
+
+// The body of every std::error_code overload: ec is cleared, then set from
+// what the throwing form raises:
+// - a std::system_error, as its own code;
+// - std::bad_alloc, as errc::not_enough_memory;
+// - a std::logic_error, a broken precondition such as a hasher off the
+//   window grid, as errc::invalid_argument.
+// A callback's exception and anything else, such as an execution
+// provider's own, propagate. Value-returning callers get a
+// default-constructed result on failure.
 template <class F>
-auto with_error_code(std::error_code& ec, F&& fn) noexcept
-    -> std::invoke_result_t<F> {
+auto with_error_code(std::error_code& ec, F&& fn) -> std::invoke_result_t<F> {
   using result = std::invoke_result_t<F>;
   try {
     ec.clear();
     return std::forward<F>(fn)();
+  } catch (const callback_exception& e) {
+    std::rethrow_exception(e.inner);
   } catch (const std::system_error& e) {
     ec = e.code();
-  } catch (...) {
+  } catch (const std::bad_alloc&) {
     ec = std::make_error_code(std::errc::not_enough_memory);
+  } catch (const std::logic_error&) {
+    ec = std::make_error_code(std::errc::invalid_argument);
   }
   if constexpr (!std::is_void_v<result>) {
     return result{};
@@ -306,7 +377,7 @@ auto with_error_code(std::error_code& ec, F&& fn) noexcept
 /// @endcode
 [[nodiscard]] inline hasher make_hasher(
     const hash_file_options& opts) noexcept {
-  return detail::make_hasher(opts, detail::resolve(opts.a));
+  return detail::make_hasher(opts.mode, opts.a);
 }
 
 /// Streams a file's bytes into a hasher, as `h.update()` would, and returns
@@ -332,8 +403,8 @@ void update_file(hasher& h, const std::filesystem::path& path,
 /// instead of throwing.
 /// @param h     The hasher to stream into.
 /// @param path  The file to read.
-/// @param ec    Cleared on success; the I/O error otherwise (allocation
-///              failure at setup reads as not_enough_memory).
+/// @param ec    Cleared on success; the I/O error otherwise, or
+///              errc::not_enough_memory for an allocation failure.
 /// @param opts  The pipeline knobs.
 void update_file(hasher& h, const std::filesystem::path& path,
                  std::error_code& ec,
@@ -353,18 +424,20 @@ struct file_io_probe {
   /// Windows in flight at most, reading or being hashed, in the scheduler
   /// form; never more than the file has.
   unsigned windows = 0;
-  /// Whether the open asks for the cache bypass: the caller's direct_io,
-  /// granted only to a file of at least 512 KiB (detail::min_pipeline_bytes)
-  /// and to a size the filesystem would not give.
-  bool direct_io = false;
+  /// Whether the open asks for the cache bypass: the caller's
+  /// io_mode::direct, granted only to a file of at least 512 KiB
+  /// (detail::min_pipeline_bytes) and to a size the filesystem would not
+  /// give.
+  io_mode io = io_mode::buffered;
   /// The rung the open landed on, spelled as write_report::backend is:
   /// an engine token as to_string(io_engine) gives it ("io_uring",
   /// "ioring", "iocp", "gcd", "aio", "pread", "readfile", "stdio"),
   /// then "+direct" or "+nocache" where the cache bypass engaged, then
-  /// " (inline submit)" where offload_submit was off and the reason
-  /// appended where the async engine was asked for and refused.
-  /// Where the bypass was asked for and the filesystem declined it, this
-  /// says so by naming the buffered rung while direct_io above is true.
+  /// " (inline submit)" where submit_mode::immediate was asked for, and
+  /// the reason appended where the async engine was asked for and
+  /// refused. Where the bypass was asked for and the filesystem declined
+  /// it, this says so by naming the buffered rung while `io` above is
+  /// io_mode::direct.
   ///
   /// The leading token is an engine name: to_string(io_engine) spells the
   /// same words from the same table, so `backend` and best_io_engine()
@@ -483,10 +556,9 @@ enum class io_direction : std::uint8_t { read, write };
 /// completion later, false for the rungs that transfer on the calling
 /// thread.
 ///
-/// These are the engines file_io_options::async and
-/// file_write_options::async give up. Filter compiled_io_engines() by
-/// this to name them for a build, as the tools do for their --no-async
-/// help text.
+/// These are the engines engine_mode::sync gives up. Filter
+/// compiled_io_engines() by this to name them for a build, as the tools
+/// do for their --no-async help text.
 /// @param e  Any engine.
 [[nodiscard]] bool is_async(io_engine e) noexcept;
 
@@ -510,44 +582,39 @@ struct file_write_options {
   /// described above. A caller that knows its pool is smaller than the
   /// machine, or its device prefers less in flight, sets it.
   unsigned queue_depth = detail::default_write_queue_depth;
-  /// Bypass the page cache where the platform can.
-  bool direct_io = true;
-  /// Queue writes asynchronously where the platform offers it. Off
-  /// writes synchronously on the library's own I/O threads, as a platform
-  /// with no async engine does anyway. The engines this gives up are the ones is_async() marks;
-  /// for a given build, compiled_io_engines() filtered by is_async()
-  /// names them.
-  bool async = true;
-  /// io_uring: issue on io-wq rather than inline in the submit call.
-  bool offload_submit = true;
-  /// Windows: prefer the I/O ring (Windows 11, `ioringapi.h`) over the
-  /// completion port where the machine has one. Off selects the port,
-  /// which is also what a machine without a ring gets; the engaged rung
-  /// is reported after the fact and names which one ran.
-  bool ioring = true;
-  /// Windows only: set the valid data length up front instead of making
-  /// the file sparse.
+  /// See io_mode.
+  io_mode io = io_mode::direct;
+  /// See submit_mode.
+  submit_mode submit = submit_mode::offload;
+  /// engine_mode::sync gives up the engines is_async() marks; for a given
+  /// build, compiled_io_engines() filtered by is_async() names them.
+  engine_mode engine = engine_mode::async;
+  /// Windows only; see windows_engine. The engaged rung is reported after
+  /// the fact and names which one ran.
+  windows_engine windows_api = windows_engine::ioring;
+  /// Windows only: how the writer keeps NTFS from zeroing ahead of the
+  /// writes.
   ///
   /// NTFS zeroes every byte between a file's valid data length and a
   /// write that lands beyond it, so that no reader sees the blocks a
   /// deleted file left there; with several writes in flight that zeroing
-  /// is most of the write's cost. By default the writer makes the file
+  /// is most of the write's cost. sparse, the default, makes the file
   /// sparse for the duration of the run, which turns those gaps into holes
   /// (read as zeros, nothing exposed), and clears the flag once the file is
   /// complete. A run that fails leaves a sparse file with holes.
   ///
-  /// This flag sets the valid data length to the preallocation up front
+  /// valid_data sets the valid data length to the preallocation up front
   /// (SetFileValidData), which is faster still. It needs
   /// SeManageVolumePrivilege, which the request enables on the PROCESS
   /// token, and until the writes land the file exposes whatever its disk
   /// blocks held before. Where the privilege is not held, the sparse route
-  /// is taken as if the flag were off.
+  /// is taken.
   ///
   /// write_report::backend says which route ran: "+validdata", "+sparse",
   /// or neither where the file system refused sparse files too. Unix
   /// preallocates unwritten extents that read as zeros, and ignores the
-  /// flag.
-  bool waive_zero_fill = false;
+  /// field.
+  ntfs_allocation allocation = ntfs_allocation::sparse;
   /// Where to record per-window timing (<blake3pp/trace.hpp>) in the
   /// forms that take a scheduler; nullptr records nothing, and the
   /// sequential forms record nothing either. The stamps carry the write
@@ -569,8 +636,8 @@ struct write_report {
   /// - "+direct" or "+nocache" where the cache bypass engaged;
   /// - on Windows, "+sparse" or "+validdata" for how the preallocation was
   ///   kept from zeroing ahead of the writes (see
-  ///   file_write_options::waive_zero_fill);
-  /// - " (inline submit)" where offload_submit was off;
+  ///   file_write_options::allocation);
+  /// - " (inline submit)" where submit_mode::immediate was asked for;
   /// - the reason, where an asynchronous rung was asked for and refused.
   ///
   /// So "io_uring+direct", "iocp+direct+sparse",
@@ -595,10 +662,11 @@ write_report write_sequential(const std::filesystem::path& path,
                       .queue_depth = opts.queue_depth != 0
                                          ? opts.queue_depth
                                          : sequential_write_queue_depth,
-                      .direct_io = opts.direct_io,
+                      .direct_io = opts.io == io_mode::direct,
                       .engine = detail::engine_of(opts),
                       .preallocate_bytes = preallocate,
-                      .waive_zero_fill = opts.waive_zero_fill});
+                      .waive_zero_fill = opts.allocation ==
+                                          ntfs_allocation::valid_data});
   std::uint64_t done = 0;
   for (;;) {
     file_writer::buffer b = writer.acquire();
@@ -676,7 +744,8 @@ write_report write_file(const std::filesystem::path& path, std::uint64_t size,
 /// buffer, zero included, ends the file. It may throw, as in the
 /// length-taking form above.
 /// @param path  The file to create or truncate.
-/// @param fill  The generator; its return value is the file's length.
+/// @param fill  The generator; returns the bytes it produced into each
+///              window, and a short fill ends the file.
 /// @param opts  The geometry.
 /// @return The bytes written and the mechanism that carried them.
 /// @throws std::system_error on I/O failure.
@@ -700,7 +769,9 @@ write_report write_file(const std::filesystem::path& path, Fill&& fill,
 /// @param path  The file to create or truncate.
 /// @param size  How many bytes to generate.
 /// @param fill  The generator, called per window.
-/// @param ec    Cleared on success; the I/O error otherwise.
+/// @param ec    Cleared on success; the I/O error otherwise, or
+///              errc::not_enough_memory for an allocation failure. What
+///              the generator throws propagates as thrown.
 /// @param opts  The geometry.
 /// @return What was written; `bytes` is 0 and `backend` empty when ec is
 ///         set at setup, otherwise what got out before the failure.
@@ -708,16 +779,19 @@ template <class Fill>
   requires std::invocable<Fill&, std::span<std::byte>, std::uint64_t>
 write_report write_file(const std::filesystem::path& path, std::uint64_t size,
                         Fill&& fill, std::error_code& ec,
-                        const file_write_options& opts = {}) noexcept {
+                        const file_write_options& opts = {}) {
   return detail::with_error_code(ec, [&] {
-    return write_file(path, size, std::forward<Fill>(fill), opts);
+    return write_file(path, size, detail::passing_exceptions(fill), opts);
   });
 }
 
 /// write_file() of a generator-decided length, reporting failure through ec.
 /// @param path  The file to create or truncate.
-/// @param fill  The generator; its return value is the file's length.
-/// @param ec    Cleared on success; the I/O error otherwise.
+/// @param fill  The generator; returns the bytes it produced into each
+///              window, and a short fill ends the file.
+/// @param ec    Cleared on success; the I/O error otherwise, or
+///              errc::not_enough_memory for an allocation failure. What
+///              the generator throws propagates as thrown.
 /// @param opts  The geometry.
 /// @return What was written; `bytes` is 0 and `backend` empty when ec is
 ///         set at setup, otherwise what got out before the failure.
@@ -728,9 +802,10 @@ template <class Fill>
                std::size_t>
 write_report write_file(const std::filesystem::path& path, Fill&& fill,
                         std::error_code& ec,
-                        const file_write_options& opts = {}) noexcept {
-  return detail::with_error_code(
-      ec, [&] { return write_file(path, std::forward<Fill>(fill), opts); });
+                        const file_write_options& opts = {}) {
+  return detail::with_error_code(ec, [&] {
+    return write_file(path, detail::passing_exceptions(fill), opts);
+  });
 }
 
 /// One-shot digest of a file: a hasher shaped by opts (SIMD variant, and
@@ -744,12 +819,54 @@ write_report write_file(const std::filesystem::path& path, Fill&& fill,
 /// One-shot digest of a file, reporting failure through ec instead of
 /// throwing.
 /// @param path  The file to hash.
-/// @param ec    Cleared on success; the I/O error otherwise.
+/// @param ec    Cleared on success; the I/O error otherwise, or
+///              errc::not_enough_memory for an allocation failure.
 /// @param opts  The hasher's variant and mode, and the pipeline knobs.
 /// @return The digest, or an all-zero digest when ec is set.
 [[nodiscard]] digest hash_file(const std::filesystem::path& path,
                                std::error_code& ec,
                                const hash_file_options& opts = {}) noexcept;
+
+/// A stream handle: a file descriptor where the platform has those, a
+/// HANDLE on Windows.
+#if defined(_WIN32)
+using stream_handle = void*;
+#else
+using stream_handle = int;
+#endif
+
+/// This process's standard input as a stream handle.
+[[nodiscard]] stream_handle standard_input() noexcept;
+
+/// Streams an unseekable source -- a pipe, a socket, standard input --
+/// into a hasher on the calling thread, until the stream ends.
+///
+/// h keeps its mode and stays open for more input and for every finalize
+/// form, whatever it held before. A read a signal interrupts is retried,
+/// a handle in non-blocking mode is waited on rather than read as ended,
+/// and on Windows the size of each read adapts to what earlier reads
+/// returned. The handle is not closed, and its blocking mode is left as
+/// found. The
+/// scheduler form in <blake3pp/parallel_io.hpp> fans the windows out over
+/// a pool.
+/// @param h       The hasher to stream into.
+/// @param handle  The stream to read; standard_input() for stdin.
+/// @return The bytes the stream delivered.
+/// @throws std::system_error on a read failure and, with
+///         std::errc::bad_file_descriptor, for a handle that names no
+///         stream (a negative descriptor; on Windows a null handle or
+///         INVALID_HANDLE_VALUE). A producer that dies cannot be told
+///         from one that closed its end: both read as the end of the
+///         stream.
+std::uint64_t update_stream(hasher& h, stream_handle handle);
+/// update_stream() reporting failure through ec instead of throwing.
+/// @param h       The hasher to stream into.
+/// @param handle  The stream to read.
+/// @param ec      Cleared on success; the read error otherwise, or
+///                errc::not_enough_memory for an allocation failure.
+/// @return The bytes the stream delivered before the end or the failure.
+std::uint64_t update_stream(hasher& h, stream_handle handle,
+                            std::error_code& ec) noexcept;
 
 namespace detail {
 
@@ -784,7 +901,7 @@ void update_file(hasher& h, const P& path, const file_io_options& opts = {}) {
 /// @param opts  The pipeline knobs.
 template <detail::foreign_path P>
 void update_file(hasher& h, const P& path, std::error_code& ec,
-                 const file_io_options& opts = {}) noexcept {
+                 const file_io_options& opts = {}) {
   // The path conversion allocates, so it belongs inside the guard too.
   detail::with_error_code(ec, [&] {
     update_file(h, std::filesystem::path(path.native()), opts);
@@ -807,7 +924,7 @@ template <detail::foreign_path P>
 /// @return The digest, or an all-zero digest when ec is set.
 template <detail::foreign_path P>
 [[nodiscard]] digest hash_file(const P& path, std::error_code& ec,
-                               const hash_file_options& opts = {}) noexcept {
+                               const hash_file_options& opts = {}) {
   return detail::with_error_code(ec, [&] {
     return hash_file(std::filesystem::path(path.native()), opts);
   });
@@ -828,10 +945,77 @@ template <detail::foreign_path P>
 /// @param opts  The pipeline knobs update_file() would be given.
 template <detail::foreign_path P>
 [[nodiscard]] file_io_probe probe_file_io(
-    const P& path, std::error_code& ec,
-    const file_io_options& opts = {}) noexcept {
+    const P& path, std::error_code& ec, const file_io_options& opts = {}) {
   return detail::with_error_code(ec, [&] {
     return probe_file_io(std::filesystem::path(path.native()), opts);
+  });
+}
+
+/// write_file() of `size` bytes for a foreign path type.
+/// @param path  The file to create or truncate.
+/// @param size  How many bytes to generate.
+/// @param fill  The generator, called per window.
+/// @param opts  The geometry.
+template <detail::foreign_path P, class Fill>
+  requires std::invocable<Fill&, std::span<std::byte>, std::uint64_t>
+write_report write_file(const P& path, std::uint64_t size, Fill&& fill,
+                        const file_write_options& opts = {}) {
+  return write_file(std::filesystem::path(path.native()), size,
+                    std::forward<Fill>(fill), opts);
+}
+
+/// write_file() of what the generator produces for a foreign path type.
+/// @param path  The file to create or truncate.
+/// @param fill  The generator; returns the bytes it produced into each
+///              window, and a short fill ends the file.
+/// @param opts  The geometry.
+template <detail::foreign_path P, class Fill>
+  requires std::invocable<Fill&, std::span<std::byte>, std::uint64_t> &&
+           std::convertible_to<
+               std::invoke_result_t<Fill&, std::span<std::byte>, std::uint64_t>,
+               std::size_t>
+write_report write_file(const P& path, Fill&& fill,
+                        const file_write_options& opts = {}) {
+  return write_file(std::filesystem::path(path.native()),
+                    std::forward<Fill>(fill), opts);
+}
+
+/// write_file() of `size` bytes for a foreign path type, reporting through
+/// ec.
+/// @param path  The file to create or truncate.
+/// @param size  How many bytes to generate.
+/// @param fill  The generator, called per window.
+/// @param ec    Cleared on success; the error otherwise.
+/// @param opts  The geometry.
+template <detail::foreign_path P, class Fill>
+  requires std::invocable<Fill&, std::span<std::byte>, std::uint64_t>
+write_report write_file(const P& path, std::uint64_t size, Fill&& fill,
+                        std::error_code& ec,
+                        const file_write_options& opts = {}) {
+  // The path conversion allocates, so it belongs inside the guard too.
+  return detail::with_error_code(ec, [&] {
+    return write_file(std::filesystem::path(path.native()), size,
+                      detail::passing_exceptions(fill), opts);
+  });
+}
+
+/// write_file() of what the generator produces for a foreign path type,
+/// reporting through ec.
+/// @param path  The file to create or truncate.
+/// @param fill  The generator; returns the bytes it produced into each
+///              window, and a short fill ends the file.
+/// @param ec    Cleared on success; the error otherwise.
+/// @param opts  The geometry.
+template <detail::foreign_path P, class Fill>
+  requires std::invocable<Fill&, std::span<std::byte>, std::uint64_t> &&
+           std::convertible_to<
+               std::invoke_result_t<Fill&, std::span<std::byte>, std::uint64_t>,
+               std::size_t>
+write_report write_file(const P& path, Fill&& fill, std::error_code& ec,
+                        const file_write_options& opts = {}) {
+  return detail::with_error_code(ec, [&] {
+    return write_file(std::filesystem::path(path.native()),
+                      detail::passing_exceptions(fill), opts);
   });
 }
 

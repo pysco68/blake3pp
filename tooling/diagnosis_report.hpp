@@ -78,7 +78,7 @@ namespace b3tool {
         "the stream (early hand-over off)",
         s.windows));
   }
-  if (s.stream_buffer_reported) {
+  if (s.stream_buffer_bytes != 0) {
     out.push_back(std::format("  pipe           {} buffer granted by the OS",
                               bytes_label(s.stream_buffer_bytes)));
   } else {
@@ -91,7 +91,7 @@ namespace b3tool {
         "  pipe           buffer size not reported on this platform");
 #endif
   }
-  if (s.watch.measured) {
+  if (s.watch.probes > 0) {
     out.push_back(std::format(
         "  watch          {} waits on an empty stream: {} caught by a "
         "probe, {} slept; {} probes; budget {} us",

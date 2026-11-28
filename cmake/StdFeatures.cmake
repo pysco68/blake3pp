@@ -152,14 +152,39 @@ endif()
 # Exactly one of BLAKE3PP_EXECUTION_{STD,BEMAN,STDEXEC} lands on
 # blake3pp::features; <blake3pp/parallel.hpp> switches on it.
 #
-# The opt-in sized parallel scheduler (<blake3pp/parallel_backend.hpp>).
-# P2079's scheduler is process-wide and takes no size; a program chooses
-# otherwise by replacing the backend, one definition per program. ON
-# builds that replacement into its own target, and under beman also builds
-# beman's own default backend out. OFF by default: a program that brings
-# its own scheduler, or wants every core, links neither.
-option(BLAKE3PP_SIZED_PARALLEL_SCHEDULER
-  "build blake3pp::parallel_backend, the sizable process-wide scheduler" OFF)
+# The sized parallel scheduler (<blake3pp/parallel_backend.hpp>). P2079's
+# scheduler is process-wide and takes no size; a program chooses otherwise
+# by replacing the backend, one definition per program. ON builds that
+# replacement as blake3pp::parallel_backend; under beman it also builds
+# beman's own default backend out and links the replacement into
+# blake3pp::blake3pp, so every program has one definition and --threads
+# sizes the pool as it does under stdexec. auto, the default, is ON under
+# beman with OS threads and OFF otherwise: stdexec's process pool is
+# blake3pp's own and takes a size without it, std::execution has no backend
+# to replace, and the backend is a thread pool. ON without threads is
+# refused.
+# OFF under beman keeps beman's default backend, which runs on every core,
+# for a program that defines its own replacement.
+set(BLAKE3PP_SIZED_PARALLEL_SCHEDULER "auto" CACHE STRING
+  "build blake3pp::parallel_backend, the sizable process-wide scheduler: auto, ON, OFF")
+set_property(CACHE BLAKE3PP_SIZED_PARALLEL_SCHEDULER PROPERTY STRINGS auto ON OFF)
+# A cache entry of the BOOL type, from a build tree configured when this
+# was a BOOL option or from -D...:BOOL=, keeps its value and takes the
+# STRING type; only an entry that was never set takes auto. A build tree
+# that holds the old default OFF opts into auto by reconfiguring with
+# -DBLAKE3PP_SIZED_PARALLEL_SCHEDULER=auto.
+get_property(_blake3pp_sized_type CACHE BLAKE3PP_SIZED_PARALLEL_SCHEDULER
+  PROPERTY TYPE)
+if(_blake3pp_sized_type STREQUAL "BOOL")
+  if(BLAKE3PP_SIZED_PARALLEL_SCHEDULER)
+    set(_blake3pp_sized_value ON)
+  else()
+    set(_blake3pp_sized_value OFF)
+  endif()
+  set(BLAKE3PP_SIZED_PARALLEL_SCHEDULER "${_blake3pp_sized_value}" CACHE STRING
+    "build blake3pp::parallel_backend, the sizable process-wide scheduler: auto, ON, OFF"
+    FORCE)
+endif()
 
 set(BLAKE3PP_EXECUTION_PROVIDER "auto" CACHE STRING
   "sender/receiver provider: auto, std, beman, stdexec")
@@ -199,6 +224,33 @@ int main() {
   return static_cast<int>(std::thread::hardware_concurrency());
 }
 ]])
+
+# auto, or ON and OFF in their common spellings (not every boolean
+# constant CMake accepts).
+string(TOUPPER "${BLAKE3PP_SIZED_PARALLEL_SCHEDULER}" _blake3pp_sized_value)
+if(_blake3pp_sized_value STREQUAL "AUTO")
+  if(_blake3pp_execution_provider STREQUAL "beman" AND BLAKE3PP_HAS_STD_THREAD)
+    set(_blake3pp_sized_parallel_scheduler ON)
+  else()
+    set(_blake3pp_sized_parallel_scheduler OFF)
+  endif()
+elseif(_blake3pp_sized_value MATCHES "^(ON|YES|TRUE|Y|1)$")
+  set(_blake3pp_sized_parallel_scheduler ON)
+elseif(_blake3pp_sized_value MATCHES "^(OFF|NO|FALSE|N|0)$")
+  set(_blake3pp_sized_parallel_scheduler OFF)
+else()
+  message(FATAL_ERROR "blake3pp: BLAKE3PP_SIZED_PARALLEL_SCHEDULER must be one "
+    "of auto, ON, OFF (got '${BLAKE3PP_SIZED_PARALLEL_SCHEDULER}')")
+endif()
+# The backend is a thread pool, and the sizing state it shares with
+# parallel.hpp's process pool exists only where there are threads.
+if(_blake3pp_sized_parallel_scheduler AND NOT BLAKE3PP_HAS_STD_THREAD)
+  message(FATAL_ERROR "blake3pp: BLAKE3PP_SIZED_PARALLEL_SCHEDULER needs OS "
+    "threads, which this toolchain lacks (BLAKE3PP_HAS_STD_THREAD)")
+endif()
+message(STATUS "blake3pp: sized parallel scheduler = "
+  "${_blake3pp_sized_parallel_scheduler} "
+  "(BLAKE3PP_SIZED_PARALLEL_SCHEDULER=${BLAKE3PP_SIZED_PARALLEL_SCHEDULER})")
 
 # stdexec is needed by the stdexec provider alone: beman ships its own
 # parallel_scheduler backend, so choosing beman does not pull stdexec into
@@ -260,15 +312,16 @@ elseif(_blake3pp_execution_provider STREQUAL "beman")
       set(BEMAN_EXECUTION_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
       set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
     ]=])
-  if(BLAKE3PP_SIZED_PARALLEL_SCHEDULER)
+  if(_blake3pp_sized_parallel_scheduler)
     # src/execution/parallel_backend.cpp defines the replacement, so
     # beman's own default backend is built out: the program holds one
     # definition of query_parallel_scheduler_backend().
     # At the pinned commit the option reaches consumers as
     # BEMAN_EXECUTION_WITH_DEFAULT_PARALLEL_SCHEDULER_BACKEND=0, and
-    # beman's headers default the macro to 1 when it is absent. Building
-    # the backend out therefore depends on that INTERFACE definition
-    # arriving on every blake3pp compile line.
+    # beman's headers default the macro to 1 when it is absent. The
+    # build tree gets the definition from beman's own target; consumers,
+    # installed ones included, get it from blake3pp::parallel_backend
+    # (the root CMakeLists).
     string(APPEND _blake3pp_beman_extension [=[
       set(BEMAN_EXECUTION_WITH_DEFAULT_PARALLEL_SCHEDULER_BACKEND OFF CACHE BOOL "" FORCE)
     ]=])

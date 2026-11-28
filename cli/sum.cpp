@@ -384,7 +384,7 @@ class engine {
   // alone as unreadable. The context always asks for the OS's async
   // engine, so --no-async leaves the files to the per-file loop too.
   [[nodiscard]] bool can_batch(const std::vector<std::string>& files) const {
-    return pool_.parallel() && opts_.io.async &&
+    return pool_.parallel() && opts_.io.engine == blake3pp::engine_mode::async &&
            files.size() > (opts_.arena_bytes != 0 ? 0u : 1u) &&
            std::none_of(files.begin(), files.end(),
                         [](const std::string& f) { return f == "-"; }) &&
@@ -430,7 +430,7 @@ class engine {
     // two instantiations of the same call.
     const auto run = [&](auto tracer) {
       auto work = blake3pp::async::async_update_files(
-          ctx, paths, pool_.scheduler(), {.io = opts_.io},
+          ctx, paths, pool_.scheduler(), {.io = opts_.io.io},
           [this](std::size_t) { return blake3pp::make_hasher(opts_.io); },
           [&](std::size_t i, blake3pp::hasher& h,
               const blake3pp::async::file_outcome& o) noexcept {
@@ -514,7 +514,7 @@ class engine {
   // the other, where std::ferror(stdout) tells.
   template <class Report>
   bool hash_one(const std::string& name, std::size_t out_len, Report report) {
-    if (opts_.arena_bytes != 0 && pool_.parallel() && opts_.io.async) {
+    if (opts_.arena_bytes != 0 && pool_.parallel() && opts_.io.engine == blake3pp::engine_mode::async) {
       if (name == "-") {
         result r;
         r.error = "--arena applies to files; standard input reads through "
@@ -563,7 +563,7 @@ class engine {
   // on this thread when not. True when it took the pipeline.
   bool hash_stdin(blake3pp::hasher& h) {
     if (!pool_.parallel()) {
-      read_stdin_into(h);
+      blake3pp::update_stream(h, blake3pp::standard_input());
       return false;
     }
     // --qd reaches a stream as its window count: a stream has one
@@ -587,27 +587,6 @@ class engine {
     return false;
   }
 
-  // The sequential path's read of stdin, through the library's stream
-  // reader. It retries a read interrupted by a signal (EINTR), waits out
-  // a descriptor handed over non-blocking (EAGAIN), and on Windows bounds
-  // its ask by what the pipe delivers. stdio's fread reports EINTR and
-  // EAGAIN as errors, which would end the run with "Interrupted system
-  // call" or "Resource temporarily unavailable".
-  static void read_stdin_into(blake3pp::hasher& h) {
-    blake3pp::detail::stream_reader reader{blake3pp::standard_input()};
-    std::vector<std::byte> buf(b3tool::stream_buffer_bytes);
-    for (;;) {
-      const std::size_t bound = reader.read_bound();
-      const std::size_t ask = bound == 0 ? buf.size() : std::min(buf.size(), bound);
-      const blake3pp::detail::stream_reader::result r =
-          reader.read_some(std::span{buf}.first(ask));
-      if (r.eof) {
-        return;
-      }
-      h.update(std::span{buf}.first(r.bytes));
-    }
-  }
-
   // The context every batch of the run shares, built on the first one.
   // An --arena the context could not take as asked -- fewer windows than
   // one file's reads, or more than the ceiling -- is said on stderr with
@@ -618,9 +597,9 @@ class engine {
           .window_bytes = opts_.io.window_bytes,
           .queue_depth = opts_.io.queue_depth,
           .arena_bytes = opts_.arena_bytes,
-          .direct_io = opts_.io.direct_io,
-          .offload_submit = opts_.io.offload_submit,
-          .ioring = opts_.io.ioring});
+          .io = opts_.io.io,
+          .submit = opts_.io.submit,
+          .windows_api = opts_.io.windows_api});
       const std::size_t window =
           blake3pp::detail::rounded_window_bytes(opts_.io.window_bytes);
       const std::size_t arena = window * ctx_->windows();
@@ -1135,10 +1114,10 @@ int run_main(int argc, char** argv) {
     return app.exit(e) == 0 ? 0 : b3tool::exit_usage;
   }
 
-  o.io.direct_io = !no_direct;
-  o.io.async = !no_async;
-  o.io.offload_submit = !inline_submit;
-  o.io.ioring = !no_ioring;
+  o.io.io = no_direct ? blake3pp::io_mode::buffered : blake3pp::io_mode::direct;
+  o.io.engine = no_async ? blake3pp::engine_mode::sync : blake3pp::engine_mode::async;
+  o.io.submit = inline_submit ? blake3pp::submit_mode::immediate : blake3pp::submit_mode::offload;
+  o.io.windows_api = no_ioring ? blake3pp::windows_engine::iocp : blake3pp::windows_engine::ioring;
   if (!blake3pp::is_available(o.io.a)) {
     println(stderr, "blake3ppsum: arch '{}' not available on this machine (auto -> {})", blake3pp::to_string(o.io.a), blake3pp::to_string(blake3pp::best_available()));
     return b3tool::exit_usage;

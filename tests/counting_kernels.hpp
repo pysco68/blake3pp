@@ -9,27 +9,25 @@
 #include <cstddef>
 #include <cstdint>
 
-#include <blake3pp/dispatch.hpp>
-
-#include "kernel/kernel.hpp"
+#include <blake3pp/kernel.hpp>
 
 namespace b3test {
 
 struct counting_kernels {
   static inline std::atomic<std::size_t> chunks{0};
 
-  [[nodiscard]] static const blake3pp::kern::kernel_ops* table() noexcept {
-    static const blake3pp::kern::kernel_ops t = [] {
-      blake3pp::kern::kernel_ops copy = *base();
+  [[nodiscard]] static const blake3pp::kernel_ops& table() noexcept {
+    static const blake3pp::kernel_ops t = [] {
+      blake3pp::kernel_ops copy = base();
       copy.hash_many = &hash_many;
       return copy;
     }();
-    return &t;
+    return t;
   }
 
  private:
-  [[nodiscard]] static const blake3pp::kern::kernel_ops* base() noexcept {
-    return blake3pp::detail::resolve(blake3pp::arch::scalar);
+  [[nodiscard]] static const blake3pp::kernel_ops& base() noexcept {
+    return blake3pp::builtin_kernel(blake3pp::arch::scalar);
   }
 
   static void hash_many(const std::uint8_t* const* inputs,
@@ -39,7 +37,7 @@ struct counting_kernels {
                         std::uint32_t flags_start, std::uint32_t flags_end,
                         std::uint8_t* out) noexcept {
     chunks.fetch_add(num_inputs, std::memory_order_relaxed);
-    base()->hash_many(inputs, num_inputs, blocks, key, counter,
+    base().hash_many(inputs, num_inputs, blocks, key, counter,
                       increment_counter, flags, flags_start, flags_end, out);
   }
 };

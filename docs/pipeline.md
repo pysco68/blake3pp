@@ -483,7 +483,7 @@ identically whichever path ran it.
 
 Below `min_pipeline_bytes` the pipeline is not entered at all; the bytes go
 straight into the hasher, and a file of that size is opened through the page
-cache whatever `direct_io` asked for, since buffered reads are the faster
+cache whatever `io` asked for, since buffered reads are the faster
 ones there ([Direct I/O](direct-io.md)).
 
 ## Where the time went

@@ -193,7 +193,7 @@ reading anything. The detail of what a hash then did is the trace's
 ```cpp
 auto p = blake3pp::probe_file_io("dataset.parquet");
 p.backend;     // "io_uring+direct", "iocp", "pread", ...
-p.direct_io;   // what was asked of the filesystem
+p.io;          // what was asked of the filesystem
 p.windows;     // windows the pipeline would keep in flight
 ```
 
@@ -240,10 +240,13 @@ for (const auto& part : parts) { blake3pp::update_file(all, part); }
 auto d4 = all.finalize();
 ```
 
-Paths are `std::filesystem::path`. Codebases on Boost.Filesystem work
-transparently: any path-like type with a `native()` observer is accepted
-structurally, so `blake3pp::hash_file(boost_path)` compiles without
-blake3pp knowing Boost exists, and without lossy transcoding on Windows.
+Paths are `std::filesystem::path`. Every call that takes one file's path
+also takes any type with a `native()` observer the standard path accepts,
+such as `boost::filesystem::path`. The native string is passed through
+unchanged, so nothing is transcoded on Windows, and blake3pp has no Boost
+dependency. `async_update_files` is the exception: it takes a span of
+`std::filesystem::path` that must outlive the operation, so the caller
+converts a foreign batch first.
 
 #### Inside the pipeline
 
@@ -272,17 +275,32 @@ direct read is real CPU work — pinning the pages, splitting and queueing
 the bios, 1.5-1.9 ms per 64 MiB on a four-drive PCIe 5 stripe under
 kernel 7.0 — and inline it lands on the thread that also waits for the
 window's hash. Kernels since 6.x take the inline path whenever they can,
-which halved the pipeline there, 22 against 41 GiB/s. The
-`offload_submit` option turns the hand-off off for callers who want the
-submit inline (`--inline-submit` in the tools), and the writer behind
-`blake3ppgen --output` takes the same option.
+which halved the pipeline there, 22 against 41 GiB/s.
+`.submit = submit_mode::immediate` turns the hand-off off for callers who
+want the submit inline (`--inline-submit` in the tools), and the writer
+behind `blake3ppgen --output` takes the same option.
 
 #### A stream instead of a file
 
 `update_stream()` is `update_file()` over a source that cannot be
-seeked: a pipe, a socket, standard input. Its geometry is not planned,
-because a stream has none to plan from — its length is known only when
-it ends, and a window is however much of it arrived.
+seeked: a pipe, a socket, standard input. The sequential form reads on
+the calling thread and hashes as it reads, into a hasher in any state:
+
+```cpp
+#include <blake3pp/io.hpp>
+
+blake3pp::hasher h;
+std::uint64_t n = blake3pp::update_stream(h, blake3pp::standard_input());
+auto d = h.finalize();
+```
+
+Both forms retry a read a signal interrupts, wait on a handle in
+non-blocking mode rather than read it as ended, and leave the handle
+open and its blocking mode as found.
+
+The scheduler form fans the windows out over a pool. Its geometry is not
+planned, because a stream has none to plan from — its length is known
+only when it ends, and a window is however much of it arrived.
 
 ```cpp
 #include <blake3pp/parallel_io.hpp>
@@ -321,11 +339,12 @@ watch caught, and on Windows the bound on a read's ask. The
 (`blake3ppsum --qd` sets it for a stream) and the pipe buffer to ask
 for.
 
-The hasher must sit on a window boundary, which every fresh one does; a
-hasher part-way through a window cannot be brought onto the grid from a
-stream, because the window that would do it is the one window a stream
-cannot promise to fill. `--diag` reads a stream run like any other, with
-the stream as the device, and adds lines for the stream itself.
+The scheduler form needs the hasher on a window boundary, which every
+fresh one is; a hasher part-way through a window cannot be brought onto
+the grid from a stream, because the window that would do it is the one
+window a stream cannot promise to fill. `--diag` reads a stream run like
+any other, with the stream as the device, and adds lines for the stream
+itself.
 
 ### Writing a file
 
@@ -431,11 +450,9 @@ installs. Selecting it there is a checkbox; stdexec would be a build.
 That is a convenience of the venue. A real build should take
 `std::execution` where the standard library ships it.
 
-Under the beman provider `get_parallel_scheduler()` runs on every core,
-whatever thread count a caller asks for. A program chooses otherwise by
-replacing the backend behind it, one definition per program.
-`-DBLAKE3PP_SIZED_PARALLEL_SCHEDULER=ON` builds that replacement as a
-separate target:
+`get_parallel_scheduler()` is process-wide and takes no size. To run it
+on fewer threads than the machine has, size it once, before its first
+use:
 
 ```cpp
 #include <blake3pp/parallel_backend.hpp>   // not in the umbrella header
@@ -444,11 +461,32 @@ blake3pp::size_parallel_scheduler(8);      // once, before first use
 auto d = blake3pp::hash(buf, blake3pp::get_parallel_scheduler());
 ```
 
-The definition lives in `blake3pp::parallel_backend`, which an executable
-links when it wants one. Under the beman provider the option also builds
-beman.execution with its own default backend disabled, leaving a single
-definition of `query_parallel_scheduler_backend()` in the program. The
-scheduler-taking overloads accept any scheduler and need none of this.
+`size_parallel_scheduler()` is defined in `blake3pp::parallel_backend`,
+which `BLAKE3PP_SIZED_PARALLEL_SCHEDULER` builds. What it does depends on
+the provider:
+
+- **beman.execution:** beman's own backend runs on every core and takes
+  no size, and P2079 lets a program replace it, once. The option's
+  default, `auto`, builds blake3pp's replacement and links it into
+  `blake3pp::blake3pp`, and builds beman.execution with its own default
+  backend disabled. Every program then holds one definition of
+  `query_parallel_scheduler_backend()`, and sizing works as it does under
+  stdexec. Unsized, the replacement runs on every core, as beman's own
+  does.
+- **A beman program with a replacement of its own** configures blake3pp
+  with `-DBLAKE3PP_SIZED_PARALLEL_SCHEDULER=OFF`. beman's default backend
+  then stays in, blake3pp ships no replacement, and the program's
+  definition is the one that counts. `size_parallel_scheduler()` does
+  not exist in that build.
+- **stdexec:** the process pool is blake3pp's own. The option is off by
+  default; with `ON`, an executable that links `blake3pp::parallel_backend`
+  can call `size_parallel_scheduler()`, which records the size the pool
+  starts with.
+- **std::execution:** the standard library owns the scheduler, and the
+  option must be off.
+
+The scheduler-taking overloads accept any scheduler and need none of
+this.
 
 ### Which kernel
 
@@ -463,12 +501,14 @@ for (blake3pp::arch a : blake3pp::available_arches())  // usable on this CPU
   std::cout << blake3pp::to_string(a) << ' ';          // best-first
 
 blake3pp::hasher pinned{blake3pp::arch::sse42};        // explicit variant
+auto d = blake3pp::hash(data, blake3pp::arch::sse42);  // the one-shots too
 assert(blake3pp::available_arches().front() == blake3pp::best_available());
 ```
 
 Requesting a variant the CPU cannot run is not an error: dispatch falls
 back to the best available one, and `is_available()` answers the question
-beforehand.
+beforehand. To run on kernels of your own, see
+[Kernels of your own](#kernels-of-your-own).
 
 The build configuration is introspectable too, which is what a
 diagnostics banner or a bug report needs:
@@ -566,21 +606,169 @@ parameter.
 
 Every I/O entry point has a throwing form and a `std::error_code` form,
 mirroring the standard library, so a caller branches or catches as it
-prefers.
+prefers. The `std::error_code` form reports the library's own failures:
+
+| failure | `ec` |
+|---|---|
+| I/O | the operating system's error |
+| allocation | `errc::not_enough_memory` |
+| a broken precondition, such as a hasher part-way through a chunk handed to a scheduler form | `errc::invalid_argument` |
+| a stop | `errc::operation_canceled` |
+
+What the caller's own code throws is not the library's to report: a
+`write_file()` generator's exception propagates as thrown, whatever its
+type, also from the `std::error_code` forms. An execution provider's
+exception propagates as thrown too, except a `std::system_error`,
+`std::bad_alloc` or `std::logic_error` of its own, which the forms cannot
+tell from the library's and map the same way. A foreign path type's
+`native()` is the caller's code as well, and what it throws is treated
+as a provider's. The forms that run none of the three, the sequential
+`update_file()`, `hash_file()` and `probe_file_io()` on a
+`std::filesystem::path`, are `noexcept`.
 
 Nothing else in the library reports failure on valid input: a variant the
 CPU cannot run falls back to one it can, and malformed hex counts as no
 match. What remains are broken preconditions, which throw in every build
 rather than return: `push_subtree_cv()` (below), `to_hex()` into a span
-too small for the digest, and the expert reducer seams.
+too small for the digest, a malformed kernel table (below), and the
+expert reducer seams.
 
 ## Expert seams
 
+### Kernels of your own
+
+Every hash the library computes runs on four compression functions held
+in one table, `blake3pp::kernel_ops` (`<blake3pp/kernel.hpp>`). Each
+built-in variant is such a table. A table of your own runs the whole
+library on your functions: the chunk and tree logic, the CV stack, the
+parallel engine and the file pipeline call the kernels through the table
+and nothing else.
+
+| function | computes |
+|---|---|
+| `compress_in_place` | one compression, keeping the eight-word chaining value |
+| `compress_xof` | one compression's full 64 bytes, the extended-output primitive |
+| `xof_many` | consecutive output blocks of one root node |
+| `hash_many` | many inputs of whole blocks each to their chaining values: the SIMD workhorse |
+
+The usual case is one fast function and the library's others. Start
+from a built-in table and replace what you have. This wraps upstream
+BLAKE3's AVX2 `hash_many`, whose flag arguments are one byte wide:
+
+```cpp
+#include <blake3pp/core.hpp>
+#include <blake3pp/kernel.hpp>
+
+extern "C" void blake3_hash_many_avx2(
+    const std::uint8_t* const* inputs, std::size_t num_inputs,
+    std::size_t blocks, const std::uint32_t key[8], std::uint64_t counter,
+    bool increment_counter, std::uint8_t flags, std::uint8_t flags_start,
+    std::uint8_t flags_end, std::uint8_t* out);
+
+void upstream_hash_many(const std::uint8_t* const* inputs, std::size_t n,
+                        std::size_t blocks, const std::uint32_t key[8],
+                        std::uint64_t counter, bool increment_counter,
+                        std::uint32_t flags, std::uint32_t flags_start,
+                        std::uint32_t flags_end, std::uint8_t* out) noexcept {
+  blake3_hash_many_avx2(inputs, n, blocks, key, counter, increment_counter,
+                        static_cast<std::uint8_t>(flags),
+                        static_cast<std::uint8_t>(flags_start),
+                        static_cast<std::uint8_t>(flags_end), out);
+}
+
+// The AVX2 table with upstream's hash_many, where the CPU has AVX2; the
+// best built-in table otherwise.
+const blake3pp::kernel_ops upstream = [] {
+  blake3pp::kernel_ops k = blake3pp::builtin_kernel(blake3pp::arch::avx2);
+  if (blake3pp::is_available(blake3pp::arch::avx2)) {
+    k.hash_many = &upstream_hash_many;
+  }
+  return k;
+}();
+
+blake3pp::digest hash_upstream(std::span<const std::byte> input) {
+  if (const blake3pp::kernel_check c = blake3pp::check_kernel(upstream); !c) {
+    throw std::runtime_error("kernel rejected: " + c.failure);
+  }
+  blake3pp::hasher h{upstream};
+  h.update(input);
+  return h.finalize();
+}
+```
+
+`builtin_kernel(a)` falls back to the best usable variant, as
+`hasher(arch)` does, so install a function that needs an instruction set
+only where `is_available()` says the CPU has it. `bench/throughput.cpp` does this for
+upstream's AVX2, AVX-512 and NEON kernels, which is how its reference
+rows run through this pipeline.
+
+**The contract.** `<blake3pp/kernel.hpp>` documents each function's
+arguments; the reference has it in full. The points a kernel most often
+gets wrong:
+
+- **Counters are 64 bits.** `hash_many` input `i` uses `counter + i` when
+  `increment_counter` is set, `xof_many` block `i` uses `counter + i`, and
+  both must carry into the high word: a run can cross 2^32.
+- **`hash_many` has two shapes.** Whole chunks: 16 blocks, the chunk flags
+  as start and end, the counter stepping. Parents: one block, the parent
+  flag, the counter fixed at 0. One call carries at most
+  `2 * max_simd_degree()` inputs.
+- **No alignment.** Input pointers point anywhere in the caller's buffer.
+- **No shared state.** The parallel engine calls the same function from
+  several threads at once.
+- **`noexcept`, and nothing kept.** A kernel must not throw, and must not
+  hold on to a pointer after it returns.
+- **`simd_degree`** is the width `hash_many` is fastest at: a power of
+  two from 1 to `max_simd_degree()`, which the library was built with
+  (`BLAKE3PP_MAX_SIMD_DEGREE`) and which sizes its staging buffers.
+- **`variant`** is what `hasher::selected_arch()` reports for a hasher on
+  the table. Name the variant whose instructions your code needs.
+
+**Checking a kernel.** `check_kernel(table)` runs the table against the
+built-in scalar kernel and returns the first difference, naming the
+function and its arguments:
+
+- every block length, counters on both sides of 2^32, and flag sets in
+  which every flag appears;
+- `xof_many` and `hash_many` at every count up to the limits above, in
+  both shapes and every mode;
+- inputs at every address offset from a 64-byte boundary;
+- 64 guard bytes after every output, chaining values included, so a
+  kernel that writes past its output fails too;
+- whole messages through a hasher on the table, plain, keyed and derived
+  (a long context included), with extended output, across the chunk and
+  batch boundaries.
+
+It hashes some tens of megabytes, so call it at setup or in a test. The
+library's test suite runs every built-in variant through it. Passing is
+evidence, not proof: these are the cases the built-in variants are held
+to. A read past an input is not detected, and a kernel that strays
+further out of bounds can crash the check rather than fail it; run it in
+a sanitizer build to catch both.
+
+**Where a table goes in.** `hasher{table}`, `hasher::keyed(key, table)`,
+`hasher::derive_key(context, table)` and the multi-core
+`hash(input, sched, table)`. Each checks the table's shape and throws
+`std::invalid_argument` when a function pointer is null, `variant` is
+`arch::auto_detect` or `simd_degree` is not a power of two from 1 to
+`max_simd_degree()`. The table must stay alive and unchanged while any
+hasher made from it, a copy of one, or an `output_reader` from one is in
+use.
+
+**Stability.** Fields are only ever appended. Fill a table by copying a
+built-in one, as above, or with designated initializers, and an added
+field keeps your code compiling. A change to an existing function's
+signature is a breaking change.
+
+Kernels in assembly are invisible to MemorySanitizer: under it, mark
+their output initialized (`__msan_unpoison`), as `bench/throughput.cpp`
+does, or every byte downstream reads as poisoned.
+
+### External subtrees
+
 For engines that compute subtrees externally — custom pipelines, the I/O
 layer itself — `hasher::push_subtree_cv()` absorbs an externally-computed
-subtree chaining value, and `hasher` and the parallel `hash()` accept a
-caller-supplied kernel table. That seam is how the benchmark plugs
-upstream's hand-written assembly into this pipeline.
+subtree chaining value.
 
 Its preconditions are the ones a caller cannot be trusted with, so the
 three that can be checked are checked in every build and throw

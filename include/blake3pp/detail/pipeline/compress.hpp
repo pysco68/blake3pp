@@ -221,7 +221,7 @@ template <bool Traced, class Scheduler, stack_budget Budget,
 // mode's key and flags. The key is borrowed only until prepare() or
 // prepare_edge() returns; the stage copies it.
 struct compress_input {
-  const kern::kernel_ops* ops;
+  const kernel_ops* ops;
   const std::byte* data;
   std::uint64_t chunk_counter;
   std::span<const std::uint32_t, 8> key;
@@ -250,7 +250,7 @@ struct compress_records {
 template <stack_budget Budget>
 struct window_compress {
   // The window being compressed, set by prepare() or prepare_edge().
-  const kern::kernel_ops* ops = nullptr;
+  const kernel_ops* ops = nullptr;
   const std::byte* data = nullptr;
   std::uint64_t chunk_counter = 0;
   std::size_t num_chunks = 0;

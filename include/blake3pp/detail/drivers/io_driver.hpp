@@ -51,7 +51,7 @@ class io_driver {
     bool write = false;
     bool direct_io = false;
     std::uint64_t preallocate_bytes = 0;
-    // See file_write_options::waive_zero_fill.
+    // See file_write_options::allocation.
     bool waive_zero_fill = false;
   };
 

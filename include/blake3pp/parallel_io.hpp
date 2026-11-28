@@ -82,9 +82,8 @@ inline ex::inplace_stop_source*& installed_stop_source() noexcept {
 ///
 /// `fill` may throw. The exception stops the run and comes back out of
 /// this call, and the file is left as far as it got, as after an I/O
-/// failure. The `std::error_code` overload reports it as
-/// not_enough_memory, like a provider's exception, so a caller whose
-/// generator can fail takes the throwing form.
+/// failure. The `std::error_code` overload lets it through as it was
+/// thrown.
 ///
 /// On success the file is exactly `size` bytes. On failure the file is
 /// left as far as it got: what lies past the last landed window is
@@ -117,9 +116,10 @@ write_report write_file(const std::filesystem::path& path, std::uint64_t size,
   detail::io_driver::file file(
       drv, path,
       detail::io_driver::open_options{.write = true,
-                                      .direct_io = opts.direct_io,
+                                      .direct_io = opts.io == io_mode::direct,
                                       .preallocate_bytes = size,
-                                      .waive_zero_fill = opts.waive_zero_fill});
+                                      .waive_zero_fill = opts.allocation ==
+                                          ntfs_allocation::valid_data});
   detail::run_write_pipeline(drv, file, std::forward<Scheduler>(sched),
                              std::forward<Fill>(fill), size,
                              {.window_bytes = opts.window_bytes,
@@ -132,9 +132,11 @@ write_report write_file(const std::filesystem::path& path, std::uint64_t size,
 /// write_file() over a scheduler, reporting failure through ec instead of
 /// throwing.
 ///
-/// An I/O failure arrives as its own error code. An allocation failure,
-/// an exception from the generator and whatever the execution provider
-/// raises all read as not_enough_memory, as in every ec overload here.
+/// An I/O failure arrives as its own error code and an allocation failure
+/// as errc::not_enough_memory. What the generator throws propagates as
+/// thrown, whatever its type; so does what the execution provider raises,
+/// except a std::system_error, std::bad_alloc or std::logic_error of its
+/// own, which is mapped like the library's.
 /// @param path   The file to create or truncate.
 /// @param size   How many bytes to generate.
 /// @param fill   The generator, called per window on the pool.
@@ -146,9 +148,9 @@ template <class Scheduler, class Fill>
   requires ex::scheduler<std::remove_cvref_t<Scheduler>>
 write_report write_file(const std::filesystem::path& path, std::uint64_t size,
                         Fill&& fill, Scheduler&& sched, std::error_code& ec,
-                        const file_write_options& opts = {}) noexcept {
+                        const file_write_options& opts = {}) {
   return detail::with_error_code(ec, [&] {
-    return write_file(path, size, std::forward<Fill>(fill),
+    return write_file(path, size, detail::passing_exceptions(fill),
                       std::forward<Scheduler>(sched), opts);
   });
 }
@@ -210,7 +212,7 @@ template <stack_budget Budget = default_stack_budget, class Scheduler>
   requires ex::scheduler<std::remove_cvref_t<Scheduler>>
 void update_file(hasher& h, const std::filesystem::path& path,
                  Scheduler&& sched, std::error_code& ec,
-                 const file_io_options& opts = {}) noexcept {
+                 const file_io_options& opts = {}) {
   detail::with_error_code(ec, [&] {
     update_file<Budget>(h, path, std::forward<Scheduler>(sched), opts);
   });
@@ -238,7 +240,7 @@ template <stack_budget Budget = default_stack_budget, class Scheduler>
 [[nodiscard]] digest hash_file(const std::filesystem::path& path,
                                Scheduler&& sched,
                                const hash_file_options& opts = {}) {
-  hasher h = detail::make_hasher(opts, detail::resolve(opts.a));
+  hasher h = detail::make_hasher(opts.mode, opts.a);
   update_file<Budget>(h, path, std::forward<Scheduler>(sched), opts);
   return h.finalize();
 }
@@ -257,7 +259,7 @@ template <stack_budget Budget = default_stack_budget, class Scheduler>
   requires ex::scheduler<std::remove_cvref_t<Scheduler>>
 [[nodiscard]] digest hash_file(const std::filesystem::path& path,
                                Scheduler&& sched, std::error_code& ec,
-                               const hash_file_options& opts = {}) noexcept {
+                               const hash_file_options& opts = {}) {
   return detail::with_error_code(ec, [&] {
     return hash_file<Budget>(path, std::forward<Scheduler>(sched), opts);
   });
@@ -324,14 +326,8 @@ template <stack_budget Budget>
 
 }  // namespace detail
 
-/// A stream handle: a file descriptor where the platform has those, a
-/// HANDLE on Windows. `blake3pp::standard_input()` is this process's own.
-using stream_handle = detail::native_stream;
-
-/// This process's standard input as a stream handle.
-[[nodiscard]] inline stream_handle standard_input() noexcept {
-  return detail::standard_input();
-}
+static_assert(std::is_same_v<stream_handle, detail::native_stream>,
+              "io.hpp's stream_handle is the stream reader's handle type");
 
 /// What update_stream() takes.
 struct stream_io_options {
@@ -375,27 +371,23 @@ struct stream_report {
   /// Window objects the run allocated: the figure diagnose_read() takes
   /// as its planned count.
   unsigned windows_planned = 0;
-  /// The stream buffer in force after the request, in bytes. Zero where
-  /// nothing was asked (stream_io_options::stream_buffer_bytes of zero),
-  /// where the platform has no such knob, and where the handle is not a
-  /// pipe.
+  /// The stream buffer in force after the request, in bytes, as the OS
+  /// reported it (Linux: what F_GETPIPE_SZ returned). Zero where nothing
+  /// was asked (stream_io_options::stream_buffer_bytes of zero), where the
+  /// platform has no such knob, and where the handle is not a pipe.
   std::size_t stream_buffer_bytes = 0;
-  /// Whether stream_buffer_bytes is a figure the OS reported (Linux: what
-  /// F_GETPIPE_SZ returned after the request). False whenever it is zero.
-  bool stream_buffer_reported = false;
   /// Whether a window could end when the stream ran dry with at least
   /// half a window in hand: true on POSIX, false on Windows. False means
   /// every window ended full or at the end of the stream.
   bool early_hand_over = false;
   /// What the readiness watch before each read did. POSIX platforms other
   /// than Darwin and Emscripten watch an empty stream before blocking on
-  /// it; Windows, Darwin and Emscripten block in the read, and report all
-  /// zero with `measured` false.
+  /// it; Windows, Darwin and Emscripten block in the read, and report
+  /// zero counters.
   struct watch_report {
-    /// Whether the run made any readiness probe: true for every run that
-    /// read on a platform that watches.
-    bool measured = false;
-    /// Readiness probes made, the one that opens every wait included.
+    /// Readiness probes made, the one that opens every wait included. A
+    /// handle in non-blocking mode reads before it waits, so a run on one
+    /// can end without a probe.
     std::uint64_t probes = 0;
     /// Waits that a probe ended before the budget ran out.
     std::uint64_t caught = 0;
@@ -425,7 +417,6 @@ template <class Reader>
   stream_report::watch_report w{};
   if constexpr (requires { r.watch().stats().probes; }) {
     const auto& watch = r.watch();
-    w.measured = watch.stats().probes > 0;
     w.probes = watch.stats().probes;
     w.caught = watch.stats().caught;
     w.slept = watch.stats().slept;
@@ -503,7 +494,6 @@ stream_report update_stream(hasher& h, stream_handle handle, Scheduler&& sched,
           .window_bytes = window,
           .windows_planned = plan.windows,
           .stream_buffer_bytes = drv.widened_to(),
-          .stream_buffer_reported = drv.widened_to() != 0,
           .early_hand_over = drv.hands_over_early(),
           .watch = detail::watch_report_of(drv.reader()),
           .read_ask_bound_bytes = detail::read_ask_bound_of(drv.reader())};
@@ -511,10 +501,11 @@ stream_report update_stream(hasher& h, stream_handle handle, Scheduler&& sched,
 
 /// update_stream() reporting failure through ec instead of throwing.
 ///
-/// A read failure arrives as its own error code. Anything else reads as
-/// not_enough_memory, as in every ec overload here: an allocation failure,
-/// whatever the execution provider raises, and a hasher off the window
-/// grid. A caller that needs to tell them apart takes the throwing form.
+/// A read failure arrives as its own error code, an allocation failure as
+/// errc::not_enough_memory, and a hasher off the window grid as
+/// errc::invalid_argument. What the execution provider raises propagates
+/// as thrown, except a std::system_error, std::bad_alloc or
+/// std::logic_error of its own, which is mapped like the library's.
 /// @param h       The hasher to stream into.
 /// @param handle  The stream to read.
 /// @param sched   Where the subtree reductions run.
@@ -525,7 +516,7 @@ template <stack_budget Budget = default_stack_budget, class Scheduler>
   requires ex::scheduler<std::remove_cvref_t<Scheduler>>
 stream_report update_stream(hasher& h, stream_handle handle, Scheduler&& sched,
                             std::error_code& ec,
-                            const stream_io_options& opts = {}) noexcept {
+                            const stream_io_options& opts = {}) {
   return detail::with_error_code(ec, [&] {
     return update_stream<Budget>(h, handle, std::forward<Scheduler>(sched),
                                  opts);
@@ -557,7 +548,7 @@ template <stack_budget Budget = default_stack_budget, detail::foreign_path P,
           class Scheduler>
   requires ex::scheduler<std::remove_cvref_t<Scheduler>>
 void update_file(hasher& h, const P& path, Scheduler&& sched,
-                 std::error_code& ec, const file_io_options& opts = {}) noexcept {
+                 std::error_code& ec, const file_io_options& opts = {}) {
   // The path conversion allocates, so it belongs inside the guard too.
   detail::with_error_code(ec, [&] {
     update_file<Budget>(h, std::filesystem::path(path.native()),
@@ -590,10 +581,46 @@ template <stack_budget Budget = default_stack_budget, detail::foreign_path P,
   requires ex::scheduler<std::remove_cvref_t<Scheduler>>
 [[nodiscard]] digest hash_file(const P& path, Scheduler&& sched,
                                std::error_code& ec,
-                               const hash_file_options& opts = {}) noexcept {
+                               const hash_file_options& opts = {}) {
   return detail::with_error_code(ec, [&] {
     return hash_file<Budget>(std::filesystem::path(path.native()),
                              std::forward<Scheduler>(sched), opts);
+  });
+}
+
+/// write_file() over a scheduler for a foreign path type.
+/// @param path   The file to create or truncate.
+/// @param size   How many bytes to generate.
+/// @param fill   The generator, called per window on the pool.
+/// @param sched  Where the fills run.
+/// @param opts   The geometry.
+template <detail::foreign_path P, class Scheduler, class Fill>
+  requires ex::scheduler<std::remove_cvref_t<Scheduler>>
+write_report write_file(const P& path, std::uint64_t size, Fill&& fill,
+                        Scheduler&& sched, const file_write_options& opts = {}) {
+  return write_file(std::filesystem::path(path.native()), size,
+                    std::forward<Fill>(fill), std::forward<Scheduler>(sched),
+                    opts);
+}
+
+/// write_file() over a scheduler for a foreign path type, reporting
+/// through ec.
+/// @param path   The file to create or truncate.
+/// @param size   How many bytes to generate.
+/// @param fill   The generator, called per window on the pool.
+/// @param sched  Where the fills run.
+/// @param ec     Cleared on success; the failure otherwise.
+/// @param opts   The geometry.
+template <detail::foreign_path P, class Scheduler, class Fill>
+  requires ex::scheduler<std::remove_cvref_t<Scheduler>>
+write_report write_file(const P& path, std::uint64_t size, Fill&& fill,
+                        Scheduler&& sched, std::error_code& ec,
+                        const file_write_options& opts = {}) {
+  // The path conversion allocates, so it belongs inside the guard too.
+  return detail::with_error_code(ec, [&] {
+    return write_file(std::filesystem::path(path.native()), size,
+                      detail::passing_exceptions(fill),
+                      std::forward<Scheduler>(sched), opts);
   });
 }
 

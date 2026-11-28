@@ -17,6 +17,7 @@
 #include <type_traits>
 
 #include <blake3pp/dispatch.hpp>  // arch: each table names its variant
+#include <blake3pp/kernel.hpp>
 
 namespace blake3pp::kern {
 
@@ -48,25 +49,19 @@ constexpr std::size_t max_simd_degree = 16;
 // subtree leaf granularity); bounds the batch-shaped staging buffers.
 constexpr std::size_t max_batch_inputs = 2 * max_simd_degree;
 
-// BLAKE3 IV (identical to BLAKE2s / SHA-256's first eight constants).
-inline constexpr std::array<std::uint32_t, 8> iv = {
-    0x6A09E667u, 0xBB67AE85u, 0x3C6EF372u, 0xA54FF53Au,
-    0x510E527Fu, 0x9B05688Cu, 0x1F83D9ABu, 0x5BE0CD19u,
-};
+// BLAKE3 IV (identical to BLAKE2s / SHA-256's first eight constants) and
+// the domain-separation flags, under the names the kernels use.
+inline constexpr const std::array<std::uint32_t, 8>& iv = kernel_iv;
+inline constexpr std::uint32_t flag_chunk_start = kernel_flags::chunk_start;
+inline constexpr std::uint32_t flag_chunk_end = kernel_flags::chunk_end;
+inline constexpr std::uint32_t flag_parent = kernel_flags::parent;
+inline constexpr std::uint32_t flag_root = kernel_flags::root;
+inline constexpr std::uint32_t flag_keyed_hash = kernel_flags::keyed_hash;
+inline constexpr std::uint32_t flag_derive_key_context =
+    kernel_flags::derive_key_context;
+inline constexpr std::uint32_t flag_derive_key_material =
+    kernel_flags::derive_key_material;
 
-// Domain-separation flags (spec section 2.3).
-inline constexpr std::uint32_t flag_chunk_start = 1u << 0;
-inline constexpr std::uint32_t flag_chunk_end = 1u << 1;
-inline constexpr std::uint32_t flag_parent = 1u << 2;
-inline constexpr std::uint32_t flag_root = 1u << 3;
-inline constexpr std::uint32_t flag_keyed_hash = 1u << 4;
-inline constexpr std::uint32_t flag_derive_key_context = 1u << 5;
-inline constexpr std::uint32_t flag_derive_key_material = 1u << 6;
-
-// Per-variant entry points. POD, constexpr-initialized in each kernel TU:
-// no heap, no vtable, no dynamic registration. One predicted indirect call
-// per >=1 KiB of work; everything behind it inlines under the variant's own
-// flags.
 // The kernel ABI is flat, std::uint8_t* as a C interface would be, while
 // the library's own surface is std::byte. These return the same address
 // as the other type. Reading and writing through it is valid because
@@ -83,51 +78,12 @@ static_assert(std::is_same_v<std::uint8_t, unsigned char>,
   return reinterpret_cast<std::uint8_t*>(p);
 }
 
-struct kernel_ops {
-  // Which variant the table implements: the identity behind
-  // hasher::selected_arch() and friends.
-  arch variant;
-
-  // How many chunks the variant hashes per hash_many step for full
-  // utilization (1 for scalar, SIMD width otherwise).
-  std::size_t simd_degree;
-
-  // cv <- first 8 words of compress(cv, block, ...). block may be unaligned;
-  // len is the number of meaningful bytes in it (1..64, or 0 for the empty
-  // input's only block).
-  void (*compress_in_place)(std::uint32_t cv[8],
-                            const std::uint8_t block[block_len],
-                            std::uint32_t len, std::uint64_t counter,
-                            std::uint32_t flags) noexcept;
-
-  // The full 64-byte compression output as LE bytes, the extended-output
-  // (XOF) primitive: output block t of the stream is this applied to the
-  // ROOT node with counter t.
-  void (*compress_xof)(const std::uint32_t cv[8],
-                       const std::uint8_t block[block_len], std::uint32_t len,
-                       std::uint64_t counter, std::uint32_t flags,
-                       std::uint8_t out[64]) noexcept;
-
-  // Extended-output workhorse: fills num_blocks consecutive 64-byte
-  // output blocks (counters counter .. counter+num_blocks-1) of ONE root
-  // node into out. Lanes map to output counters, the mirror image of
-  // hash_many.
-  void (*xof_many)(const std::uint32_t cv[8],
-                   const std::uint8_t block[block_len], std::uint32_t len,
-                   std::uint64_t counter, std::uint32_t flags,
-                   std::uint8_t* out, std::size_t num_blocks) noexcept;
-
-  // Hash num_inputs inputs of `blocks` full 64-byte blocks each, writing one
-  // 32-byte chaining value per input to out. Each input i starts from key
-  // as its CV and uses counter (+ i when increment_counter). flags_start /
-  // flags_end are OR'ed into the first / last block's flags. This is the
-  // SIMD workhorse: lanes map to inputs.
-  void (*hash_many)(const std::uint8_t* const* inputs, std::size_t num_inputs,
-                    std::size_t blocks, const std::uint32_t key[8],
-                    std::uint64_t counter, bool increment_counter,
-                    std::uint32_t flags, std::uint32_t flags_start,
-                    std::uint32_t flags_end, std::uint8_t* out) noexcept;
-};
+// Per-variant entry points. POD, constexpr-initialized in each kernel TU:
+// no heap, no vtable, no dynamic registration. One predicted indirect call
+// per >=1 KiB of work; everything behind it inlines under the variant's own
+// flags. The table's definition is public (<blake3pp/kernel.hpp>); the
+// kernels and their callers keep this spelling.
+using kernel_ops = blake3pp::kernel_ops;
 
 // Per-variant tables are declared where they are consumed: dispatch.cpp
 // expands the build-generated blake3pp_kernel_registry.inc into extern
@@ -139,3 +95,11 @@ extern const kernel_ops ops;
 }
 
 }  // namespace blake3pp::kern
+
+namespace blake3pp::detail {
+// The table, if it is one the library accepts (kernel_ops' shape rule);
+// std::invalid_argument naming `who` otherwise.
+[[nodiscard]] const kernel_ops* checked_kernels(const kernel_ops& k,
+                                                const char* who);
+
+}  // namespace blake3pp::detail

@@ -48,19 +48,19 @@ struct io_engine_options {
   bool ioring = true;
 };
 
-// The engine options of a public options struct. One that has no async
+// The engine options of a public options struct. One that has no engine
 // field (an io_context, which is asynchronous by definition) asks for the
-// async engine.
+// async engine. The enums are named through the members because io.hpp,
+// which declares them, includes this header first.
 template <class Opts>
 [[nodiscard]] constexpr io_engine_options engine_of(const Opts& o) noexcept {
-  if constexpr (requires { o.async; }) {
-    return {.async = o.async,
-            .offload_submit = o.offload_submit,
-            .ioring = o.ioring};
-  } else {
-    return {.async = true, .offload_submit = o.offload_submit,
-            .ioring = o.ioring};
+  bool async = true;
+  if constexpr (requires { o.engine; }) {
+    async = o.engine == decltype(o.engine)::async;
   }
+  return {.async = async,
+          .offload_submit = o.submit == decltype(o.submit)::offload,
+          .ioring = o.windows_api == decltype(o.windows_api)::ioring};
 }
 
 // The largest file size and position the library hands the OS: the

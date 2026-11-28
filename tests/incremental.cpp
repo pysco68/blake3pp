@@ -81,8 +81,7 @@ TEST_CASE("the wide path agrees with chunk-at-a-time for every length") {
       continue;
     }
     CAPTURE(arch_name(a));
-    const auto* ops = blake3pp::detail::resolve(a);
-    REQUIRE(ops != nullptr);
+    const blake3pp::kernel_ops& ops = blake3pp::builtin_kernel(a);
     for (std::size_t chunks = 1; chunks <= max_chunks; ++chunks) {
       for (const std::size_t tail :
            {std::size_t{0}, std::size_t{1}, std::size_t{64},
@@ -118,8 +117,7 @@ TEST_CASE("the wide path agrees when it starts at a misaligned counter") {
       continue;
     }
     CAPTURE(arch_name(a));
-    const auto* ops = blake3pp::detail::resolve(a);
-    REQUIRE(ops != nullptr);
+    const blake3pp::kernel_ops& ops = blake3pp::builtin_kernel(a);
     const std::span<const std::byte> bytes{input};
 
     blake3pp::hasher serial{ops};
@@ -148,8 +146,7 @@ TEST_CASE("update_last agrees with update for every length") {
       continue;
     }
     CAPTURE(arch_name(a));
-    const auto* ops = blake3pp::detail::resolve(a);
-    REQUIRE(ops != nullptr);
+    const blake3pp::kernel_ops& ops = blake3pp::builtin_kernel(a);
     for (std::size_t len = 0; len <= 3 * 1024 + 7; ++len) {
       CAPTURE(len);
       const auto bytes = std::span{input}.first(len);
@@ -186,8 +183,7 @@ TEST_CASE("update after update_last is the whole message") {
       continue;
     }
     CAPTURE(arch_name(a));
-    const auto* ops = blake3pp::detail::resolve(a);
-    REQUIRE(ops != nullptr);
+    const blake3pp::kernel_ops& ops = blake3pp::builtin_kernel(a);
     for (const std::size_t first : {2048u, 3072u, 16384u, 17408u, 33792u}) {
       for (const std::size_t rest : {1u, 512u, 1024u, 2048u, 9216u}) {
         CAPTURE(first);
@@ -228,8 +224,7 @@ TEST_CASE("empty updates leave the digest alone") {
       continue;
     }
     CAPTURE(arch_name(a));
-    const auto* ops = blake3pp::detail::resolve(a);
-    REQUIRE(ops != nullptr);
+    const blake3pp::kernel_ops& ops = blake3pp::builtin_kernel(a);
     const auto make = [&](mode m) {
       switch (m) {
         case mode::keyed: return blake3pp::hasher::keyed(key, ops);
@@ -427,7 +422,7 @@ TEST_CASE("XOF fills agree however they are split across byte 2^64 - 1") {
       continue;
     }
     CAPTURE(arch_name(a));
-    blake3pp::hasher h{blake3pp::detail::resolve(a)};
+    blake3pp::hasher h{a};
     h.update(std::string_view{"xof end"});
     std::array<std::byte, len> head{};
     h.finalize_xof().fill(head);

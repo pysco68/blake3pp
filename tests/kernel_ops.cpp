@@ -9,11 +9,14 @@
 #include <cstring>
 #include <optional>
 #include <ostream>
+#include <stdexcept>
+#include <string>
 #include <string_view>
 #include <thread>
 #include <vector>
 
 #include <blake3pp/core.hpp>
+#include <blake3pp/kernel.hpp>
 #include <doctest/doctest.h>
 
 #include "kernel/kernel.hpp"
@@ -153,156 +156,206 @@ TEST_CASE("compress_xof's first 32 bytes agree with compress_in_place") {
   }
 }
 
-TEST_CASE("xof_many matches repeated compress_xof on every arch") {
-  std::uint8_t block[block_len];
-  for (std::size_t i = 0; i < block_len; ++i) {
-    block[i] = static_cast<std::uint8_t>(i * 5 + 2);
-  }
-  constexpr std::size_t nblocks = 19;  // wide batches + serial remainder
-  std::vector<std::uint8_t> expected(nblocks * 64);
-  for (std::size_t t = 0; t < nblocks; ++t) {
-    scalar::ops.compress_xof(iv.data(), block, block_len, 7 + t, flag_root,
-                             expected.data() + t * 64);
-  }
-  for (const auto a : blake3pp::available_arches()) {
-    CAPTURE(arch_name(a));
-    const auto* ops = blake3pp::detail::resolve(a);
-    std::vector<std::uint8_t> out(nblocks * 64);
-    ops->xof_many(iv.data(), block, block_len, 7, flag_root, out.data(),
-                  nblocks);
-    CHECK(out == expected);
-  }
-}
-
-// Every input count from one to past two batches, one block and a whole
-// chunk each, with and without the counter stepping: the remainder of a
-// batch is either a padded wide call or inputs compressed one at a time,
-// decided by the count, so each count is its own case.
-TEST_CASE("hash_many agrees with the oracle for every remainder") {
-  constexpr std::size_t max_inputs = 2 * blake3pp::kern::max_simd_degree + 3;
-  constexpr std::size_t max_blocks = chunk_len / block_len;
-  std::vector<std::uint8_t> data(max_inputs * max_blocks * block_len);
-  for (std::size_t i = 0; i < data.size(); ++i) {
-    data[i] = static_cast<std::uint8_t>((i * 7 + 3) % 251);
-  }
+// Every built-in variant through the public checker: the oracle
+// comparisons a table of the caller's gets, so the library's own variants
+// and a user's kernel are held to one standard. The checker covers
+// xof_many and hash_many at every count up to two batches, both call
+// shapes, counters across 2^32, and inputs at every address offset from a
+// 64-byte boundary (RISC-V lets an implementation refuse a misaligned
+// vector access, as the SpacemiT X60 does).
+TEST_CASE("every built-in variant passes check_kernel") {
   for (const auto a : blake3pp::all_arches()) {
     if (a == blake3pp::arch::auto_detect || !blake3pp::is_available(a)) {
       continue;
     }
     CAPTURE(arch_name(a));
-    const auto* ops = blake3pp::detail::resolve(a);
-    REQUIRE(ops != nullptr);
-    for (const std::size_t blocks : {std::size_t{1}, max_blocks}) {
-      for (const bool step : {false, true}) {
-        for (std::size_t n = 1; n <= max_inputs; ++n) {
-          CAPTURE(blocks);
-          CAPTURE(step);
-          CAPTURE(n);
-          const std::uint8_t* inputs[max_inputs];
-          for (std::size_t i = 0; i < n; ++i) {
-            inputs[i] = data.data() + i * blocks * block_len;
-          }
-          std::vector<std::uint8_t> expected(n * out_len);
-          scalar::ops.hash_many(inputs, n, blocks, iv.data(), 7, step,
-                                flag_parent, 0, 0, expected.data());
-          std::vector<std::uint8_t> out(n * out_len, 0xee);
-          ops->hash_many(inputs, n, blocks, iv.data(), 7, step, flag_parent,
-                         0, 0, out.data());
-          CHECK(out == expected);
-        }
-      }
-    }
+    const blake3pp::kernel_ops& k = blake3pp::builtin_kernel(a);
+    CHECK(k.variant == a);
+    const blake3pp::kernel_check result = blake3pp::check_kernel(k);
+    CHECK_MESSAGE(result.passed, result.failure);
+    CHECK(result.failure.empty());
   }
 }
 
-// Every variant's hash_many against the scalar oracle, on an input count
-// that exercises both the full-batch path and the serial remainder.
-TEST_CASE("hash_many agrees across all available arches") {
-  constexpr std::size_t num_inputs = 33;  // not a multiple of any lane width
-  constexpr std::size_t blocks = chunk_len / block_len;
-  std::vector<std::uint8_t> data(num_inputs * blocks * block_len);
-  for (std::size_t i = 0; i < data.size(); ++i) {
-    data[i] = static_cast<std::uint8_t>(i % 251);
-  }
-  const std::uint8_t* inputs[num_inputs];
-  for (std::size_t i = 0; i < num_inputs; ++i) {
-    inputs[i] = data.data() + i * blocks * block_len;
-  }
+TEST_CASE("builtin_kernel resolves as hasher(arch) does") {
+  CHECK(&blake3pp::builtin_kernel() == blake3pp::detail::resolve(
+                                           blake3pp::arch::auto_detect));
+  CHECK(blake3pp::builtin_kernel().variant == blake3pp::best_available());
+  CHECK(&blake3pp::builtin_kernel(blake3pp::arch::scalar) == &scalar::ops);
+  CHECK(blake3pp::max_simd_degree() == max_simd_degree);
+}
 
-  std::vector<std::uint8_t> expected(num_inputs * out_len);
-  scalar::ops.hash_many(inputs, num_inputs, blocks, iv.data(), 100,
-                        /*increment_counter=*/true, 0, flag_chunk_start,
-                        flag_chunk_end, expected.data());
+namespace broken {
 
-  // Every enumerator, not a hand-kept list: a variant added to the enum
-  // (and compiled in) is oracle-checked here with no test edit.
-  for (const auto a : blake3pp::all_arches()) {
-    if (a == blake3pp::arch::auto_detect || a == blake3pp::arch::scalar ||
-        !blake3pp::is_available(a)) {
-      continue;
-    }
-    CAPTURE(arch_name(a));
-    const auto* ops = blake3pp::detail::resolve(a);
-    REQUIRE(ops != nullptr);
-    CHECK(ops->simd_degree > 1u);
-    std::vector<std::uint8_t> out(num_inputs * out_len);
-    ops->hash_many(inputs, num_inputs, blocks, iv.data(), 100,
-                   /*increment_counter=*/true, 0, flag_chunk_start,
-                   flag_chunk_end, out.data());
-    CHECK(out == expected);
+// The scalar kernel with one fault each: what check_kernel exists to catch.
+const blake3pp::kernel_ops& base() {
+  return blake3pp::builtin_kernel(blake3pp::arch::scalar);
+}
+
+void hash_many_ignores_step(const std::uint8_t* const* inputs, std::size_t n,
+                            std::size_t blocks, const std::uint32_t key[8],
+                            std::uint64_t counter, bool, std::uint32_t flags,
+                            std::uint32_t start, std::uint32_t end,
+                            std::uint8_t* out) noexcept {
+  base().hash_many(inputs, n, blocks, key, counter, false, flags, start, end,
+                   out);
+}
+
+void hash_many_drops_last(const std::uint8_t* const* inputs, std::size_t n,
+                          std::size_t blocks, const std::uint32_t key[8],
+                          std::uint64_t counter, bool step, std::uint32_t flags,
+                          std::uint32_t start, std::uint32_t end,
+                          std::uint8_t* out) noexcept {
+  // Right up to one full batch, wrong past it: a remainder path's bug.
+  const std::size_t take = n > base().simd_degree ? n - 1 : n;
+  base().hash_many(inputs, take, blocks, key, counter, step, flags, start, end,
+                   out);
+}
+
+void hash_many_overwrites(const std::uint8_t* const* inputs, std::size_t n,
+                          std::size_t blocks, const std::uint32_t key[8],
+                          std::uint64_t counter, bool step, std::uint32_t flags,
+                          std::uint32_t start, std::uint32_t end,
+                          std::uint8_t* out) noexcept {
+  base().hash_many(inputs, n, blocks, key, counter, step, flags, start, end,
+                   out);
+  out[n * 32] = 0;  // one byte past the last CV
+}
+
+void xof_many_low_counter(const std::uint32_t cv[8],
+                          const std::uint8_t block[64], std::uint32_t len,
+                          std::uint64_t counter, std::uint32_t flags,
+                          std::uint8_t* out, std::size_t n) noexcept {
+  // The high word of the counter dropped: right below 2^32 only.
+  for (std::size_t i = 0; i < n; ++i) {
+    base().compress_xof(cv, block, len,
+                        static_cast<std::uint32_t>(counter + i), flags,
+                        out + i * 64);
   }
 }
 
-// Input at every byte offset from a 64-byte boundary. The callers' buffers
-// carry no alignment, and RISC-V lets an implementation refuse a
-// misaligned vector access (the SpacemiT X60 does), so a kernel whose
-// compiler turned its loads into element-width vector loads of the
-// caller's pointer faults here while an aligned buffer passes.
-TEST_CASE("hash_many and compress agree with the oracle at every input offset") {
-  constexpr std::size_t max_blocks = chunk_len / block_len;
-  constexpr std::size_t n = blake3pp::kern::max_simd_degree + 1;
-  constexpr std::size_t stride = max_blocks * block_len + 1;
-  std::vector<std::uint8_t> storage(64 + n * stride + 64);
-  for (std::size_t i = 0; i < storage.size(); ++i) {
-    storage[i] = static_cast<std::uint8_t>((i * 13 + 5) % 251);
+void compress_ignores_flags(std::uint32_t cv[8], const std::uint8_t block[64],
+                            std::uint32_t len, std::uint64_t counter,
+                            std::uint32_t) noexcept {
+  base().compress_in_place(cv, block, len, counter, 0);
+}
+
+void compress_overwrites(std::uint32_t cv[8], const std::uint8_t block[64],
+                         std::uint32_t len, std::uint64_t counter,
+                         std::uint32_t flags) noexcept {
+  base().compress_in_place(cv, block, len, counter, flags);
+  cv[8] = 0;  // one word past the chaining value
+}
+
+void hash_many_wrong_for_context(const std::uint8_t* const* inputs,
+                                 std::size_t n, std::size_t blocks,
+                                 const std::uint32_t key[8],
+                                 std::uint64_t counter, bool step,
+                                 std::uint32_t flags, std::uint32_t start,
+                                 std::uint32_t end, std::uint8_t* out) noexcept {
+  // Right in every mode but key derivation's first stage.
+  base().hash_many(inputs, n, blocks, key, counter, step, flags, start, end,
+                   out);
+  if ((flags & blake3pp::kernel_flags::derive_key_context) != 0 && n > 0) {
+    out[0] ^= 1;
   }
-  const auto base_addr = reinterpret_cast<std::uintptr_t>(storage.data());
-  std::uint8_t* const base = storage.data() + (64 - base_addr % 64) % 64;
-  for (const auto a : blake3pp::all_arches()) {
-    if (a == blake3pp::arch::auto_detect || !blake3pp::is_available(a)) {
-      continue;
-    }
-    CAPTURE(arch_name(a));
-    const auto* ops = blake3pp::detail::resolve(a);
-    REQUIRE(ops != nullptr);
-    for (std::size_t offset = 1; offset < 64; ++offset) {
-      CAPTURE(offset);
-      const std::uint8_t* inputs[n];
-      for (std::size_t i = 0; i < n; ++i) {
-        inputs[i] = base + offset + i * stride;
-      }
-      for (const std::size_t blocks : {std::size_t{1}, max_blocks}) {
-        CAPTURE(blocks);
-        std::vector<std::uint8_t> expected(n * out_len);
-        scalar::ops.hash_many(inputs, n, blocks, iv.data(), 3, true, 0,
-                              flag_chunk_start, flag_chunk_end,
-                              expected.data());
-        std::vector<std::uint8_t> out(n * out_len, 0xee);
-        ops->hash_many(inputs, n, blocks, iv.data(), 3, true, 0,
-                       flag_chunk_start, flag_chunk_end, out.data());
-        CHECK(out == expected);
-      }
-      std::array<std::uint32_t, 8> want = iv;
-      scalar::ops.compress_in_place(want.data(), inputs[0],
-                                    static_cast<std::uint32_t>(block_len), 9,
-                                    flag_chunk_start);
-      std::array<std::uint32_t, 8> got = iv;
-      ops->compress_in_place(got.data(), inputs[0],
-                             static_cast<std::uint32_t>(block_len), 9,
-                             flag_chunk_start);
-      CHECK(got == want);
-    }
+}
+
+}  // namespace broken
+
+TEST_CASE("check_kernel names the first fault of a broken table") {
+  const auto expect_failure = [](const blake3pp::kernel_ops& k,
+                                 std::string_view mentions) {
+    const blake3pp::kernel_check result = blake3pp::check_kernel(k);
+    CHECK_FALSE(result.passed);
+    CHECK_FALSE(static_cast<bool>(result));
+    CAPTURE(result.failure);
+    CHECK(result.failure.find(mentions) != std::string::npos);
+  };
+  blake3pp::kernel_ops k = broken::base();
+
+  SUBCASE("a null function") {
+    k.xof_many = nullptr;
+    expect_failure(k, "xof_many is null");
   }
+  SUBCASE("a SIMD degree of zero") {
+    k.simd_degree = 0;
+    expect_failure(k, "simd_degree 0");
+  }
+  SUBCASE("auto_detect as the variant") {
+    k.variant = blake3pp::arch::auto_detect;
+    expect_failure(k, "auto_detect");
+  }
+  SUBCASE("a SIMD degree that is not a power of two") {
+    k.simd_degree = 3;
+    expect_failure(k, "not a power of two");
+  }
+  SUBCASE("compress_in_place writing past the chaining value") {
+    k.compress_in_place = &broken::compress_overwrites;
+    expect_failure(k, "compress_in_place");
+  }
+  SUBCASE("hash_many wrong in the context mode only") {
+    k.hash_many = &broken::hash_many_wrong_for_context;
+    expect_failure(k, "hash_many");
+  }
+  SUBCASE("a SIMD degree past the build's ceiling") {
+    k.simd_degree = blake3pp::max_simd_degree() + 1;
+    expect_failure(k, "simd_degree");
+  }
+  SUBCASE("compress_in_place ignoring its flags") {
+    k.compress_in_place = &broken::compress_ignores_flags;
+    expect_failure(k, "compress_in_place");
+  }
+  SUBCASE("xof_many dropping the counter's high word") {
+    k.xof_many = &broken::xof_many_low_counter;
+    expect_failure(k, "xof_many");
+  }
+  SUBCASE("hash_many ignoring increment_counter") {
+    k.hash_many = &broken::hash_many_ignores_step;
+    expect_failure(k, "stepping");
+  }
+  SUBCASE("hash_many losing an input past one batch") {
+    k.hash_many = &broken::hash_many_drops_last;
+    expect_failure(k, "hash_many");
+  }
+  SUBCASE("hash_many writing past its output") {
+    k.hash_many = &broken::hash_many_overwrites;
+    expect_failure(k, "hash_many");
+  }
+}
+
+// The entry points that take a table check its shape and refuse a
+// malformed one, rather than calling through a null pointer or
+// overrunning a batch buffer sized for max_simd_degree().
+TEST_CASE("a malformed table is refused where it enters") {
+  blake3pp::kernel_ops k = blake3pp::builtin_kernel(blake3pp::arch::scalar);
+  const std::array<std::byte, blake3pp::key_size> key{};
+  SUBCASE("a null function") { k.hash_many = nullptr; }
+  SUBCASE("auto_detect as the variant") {
+    k.variant = blake3pp::arch::auto_detect;
+  }
+  SUBCASE("a SIMD degree that is not a power of two") { k.simd_degree = 3; }
+  SUBCASE("a SIMD degree past the ceiling") {
+    k.simd_degree = blake3pp::max_simd_degree() * 2;
+  }
+  CHECK_THROWS_AS(blake3pp::hasher{k}, std::invalid_argument);
+  CHECK_THROWS_AS((void)blake3pp::hasher::keyed(key, k),
+                  std::invalid_argument);
+  CHECK_THROWS_AS((void)blake3pp::hasher::derive_key("ctx", k),
+                  std::invalid_argument);
+}
+
+TEST_CASE("a hasher runs on a table of the caller's") {
+  // A copy of a built-in table is a table of the caller's: the hasher
+  // runs on it and reports its variant.
+  const blake3pp::kernel_ops k = blake3pp::builtin_kernel();
+  blake3pp::hasher mine{k};
+  blake3pp::hasher builtin;
+  mine.update("abc");
+  builtin.update("abc");
+  CHECK(mine.finalize() == builtin.finalize());
+  CHECK(mine.selected_arch() == k.variant);
+  CHECK(blake3pp::detail::kernels(mine) == &k);
 }
 
 TEST_CASE("hash_many matches a per-input compress loop") {

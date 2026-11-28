@@ -177,7 +177,7 @@ All of this, rendered and searchable, with a version for every release:
 | [The API](docs/api.md) | the guide across the library: what you compute, how you feed it, what runs it, what it costs |
 | [Inside the pipeline](docs/pipeline.md) | how a file becomes sender chains: one window's chain, the rules that hold it, and the tree reducer |
 | [Many files at once](docs/async.md) | EXPERIMENTAL: file hashing as senders over a context you drive |
-| [Direct I/O](docs/direct-io.md) | what `direct_io` asks for on each platform, the alignment contract, and when buffered is the right call |
+| [Direct I/O](docs/direct-io.md) | what `io_mode::direct` asks for on each platform, the alignment contract, and when buffered is the right call |
 | [Architectures and kernels](docs/architectures.md) | every kernel a build carries, how it is tested, and what has no kernel yet |
 | [Polyfills](docs/polyfills.md) | the SIMD and execution providers: what may stand in for what, and what a choice cannot change |
 | [Performance tracing](docs/tracing.md) | where a file run's time went, and reading one in the tools |
@@ -254,9 +254,9 @@ The rule behind the split, and which header owns which dependency, is in
   build a `std::string` (`digest::to_hex()` and free `to_hex(bytes)`; the
   span-filling `to_hex_chars()` is the allocation-free form), and the
   checked preconditions of the expert seams (`push_subtree_cv()`,
-  `to_hex(bytes, out)` and the reducer), which throw
-  `std::invalid_argument` or `std::length_error` in every build rather
-  than write a wrong digest. The I/O layer throws `std::system_error`, or
+  `to_hex(bytes, out)`, a kernel table of the caller's and the reducer),
+  which throw `std::invalid_argument` or `std::length_error` in every
+  build rather than write a wrong digest. The I/O layer throws `std::system_error`, or
   reports through the `std::error_code` overloads, which also fold
   allocation failure into an error code. The scheduler-taking parallel
   APIs propagate whatever the execution provider raises, plus

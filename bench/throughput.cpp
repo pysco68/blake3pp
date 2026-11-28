@@ -196,8 +196,8 @@ struct asm_kernel {
   blake3pp::arch variant;
   const char* row;
   const char* note;
-  decltype(blake3pp::kern::kernel_ops::hash_many) hash_many;
-  decltype(blake3pp::kern::kernel_ops::xof_many) xof_many;
+  decltype(blake3pp::kernel_ops::hash_many) hash_many;
+  decltype(blake3pp::kernel_ops::xof_many) xof_many;
 };
 
 #if defined(__x86_64__) || defined(_M_X64)
@@ -245,7 +245,7 @@ bool stderr_is_tty() {
 template <class Scheduler>
 blake3pp::digest static_split_hash(std::span<const std::byte> input,
                                    Scheduler sched,
-                                   const blake3pp::kern::kernel_ops* ops) {
+                                   const blake3pp::kernel_ops& ops) {
   namespace ex = blake3pp::ex;
   constexpr std::size_t chunk = blake3pp::chunk_size;
   constexpr std::size_t max_parts = 256;
@@ -263,7 +263,7 @@ blake3pp::digest static_split_hash(std::span<const std::byte> input,
   auto work = ex::schedule(sched) |
               ex::bulk(ex::par, n_parts, [&](std::size_t i) noexcept {
                 blake3pp::detail::compress_subtree_cv(
-                    ops, input.data() + i * part * chunk, part,
+                    &ops, input.data() + i * part * chunk, part,
                     static_cast<std::uint64_t>(i) * part, h.key_words(),
                     h.mode_flags(), cvs[i]);
               });
@@ -359,7 +359,7 @@ int main(int argc, char** argv) {
   b3tool::cooldown cooldown(cooldown_s);
 
   // Hashes the whole input with one kernel table, sequentially.
-  const auto hash_with = [&](const blake3pp::kern::kernel_ops* ops) {
+  const auto hash_with = [&](const blake3pp::kernel_ops& ops) {
     blake3pp::hasher h{ops};
     h.update(std::span<const std::byte>{input});
     return h.finalize();
@@ -372,9 +372,9 @@ int main(int argc, char** argv) {
   // parent_shape swaps the chunk workload (16 blocks per input, the
   // counter stepping) for the parent one (a single block per input, no
   // counter), which is the other call the tree makes.
-  const auto hash_batches = [&](const blake3pp::kern::kernel_ops* ops,
+  const auto hash_batches = [&](const blake3pp::kernel_ops& ops,
                                 std::size_t mul, bool parent_shape = false) {
-    const std::size_t per = mul * ops->simd_degree;
+    const std::size_t per = mul * ops.simd_degree;
     const std::size_t blocks =
         parent_shape ? 1 : blake3pp::kern::chunk_len / blake3pp::kern::block_len;
     const std::size_t stride = blocks * blake3pp::kern::block_len;
@@ -388,7 +388,7 @@ int main(int argc, char** argv) {
       for (std::size_t i = 0; i < n; ++i) {
         ptrs[i] = p + (at + i) * stride;
       }
-      ops->hash_many(ptrs, n, blocks, blake3pp::kern::iv.data(),
+      ops.hash_many(ptrs, n, blocks, blake3pp::kern::iv.data(),
                      parent_shape ? 0 : at,
                      /*increment_counter=*/!parent_shape,
                      parent_shape ? blake3pp::kern::flag_parent : 0,
@@ -417,7 +417,7 @@ int main(int argc, char** argv) {
   // counter wrong changes those, and the sampling keeps the check at 1/64 of
   // the traffic instead of doubling the row's memory work.
   std::vector<std::byte> xof_out(std::min<std::size_t>(8u << 20, input.size()));
-  const auto xof_with = [&](const blake3pp::kern::kernel_ops* ops) {
+  const auto xof_with = [&](const blake3pp::kernel_ops& ops) {
     std::array<std::uint32_t, 8> cv{};
     std::ranges::copy(blake3pp::kern::iv, cv.begin());
     const std::uint8_t block[blake3pp::kern::block_len] = {};
@@ -426,7 +426,7 @@ int main(int argc, char** argv) {
     std::array<std::byte, 32> acc{};
     for (std::size_t at = 0; at < total; at += per) {
       const std::size_t n = std::min(per, total - at);
-      ops->xof_many(cv.data(), block, blake3pp::kern::block_len, at,
+      ops.xof_many(cv.data(), block, blake3pp::kern::block_len, at,
                     blake3pp::kern::flag_root,
                     blake3pp::kern::kernel_bytes(xof_out.data()), n);
       for (std::size_t b = 0; b < n; b += 64) {
@@ -447,7 +447,7 @@ int main(int argc, char** argv) {
   // otherwise measure another implementation: it is 1/256 of the bytes and
   // the same share everywhere, so a difference between two such rows is
   // still a difference between what `one` does.
-  const auto hash_8k = [&](const blake3pp::kern::kernel_ops* fold_ops,
+  const auto hash_8k = [&](const blake3pp::kernel_ops& fold_ops,
                            auto one) {
     constexpr std::size_t msg = 8 * 1024;
     const std::span<const std::byte> all{input};
@@ -524,7 +524,7 @@ int main(int argc, char** argv) {
       continue;
     }
     add_row(std::string{blake3pp::to_string(a)}, "",
-            [&, a] { return hash_with(blake3pp::detail::resolve(a)); });
+            [&, a] { return hash_with(blake3pp::builtin_kernel(a)); });
   }
   // The same kernels on 8 KiB messages, one hasher per message, each told
   // the message ends there (update_last, which is what a one-shot does).
@@ -540,8 +540,8 @@ int main(int argc, char** argv) {
     }
     add_row(std::format("{}_8k", blake3pp::to_string(a)),
             "8 KiB messages, one hasher each", [&, a] {
-              const auto* ops = blake3pp::detail::resolve(a);
-              return hash_8k(ops, [ops](std::span<const std::byte> m) {
+              const blake3pp::kernel_ops& ops = blake3pp::builtin_kernel(a);
+              return hash_8k(ops, [&ops](std::span<const std::byte> m) {
                 blake3pp::hasher h{ops};
                 h.update_last(m);
                 return h.finalize();
@@ -562,18 +562,18 @@ int main(int argc, char** argv) {
       add_row(std::format("{}_batch{}", blake3pp::to_string(a), mul),
               std::format("hash_many alone, {} x degree inputs per call", mul),
               [&, a, mul] {
-                return hash_batches(blake3pp::detail::resolve(a), mul);
+                return hash_batches(blake3pp::builtin_kernel(a), mul);
               });
     }
     add_row(std::format("{}_parent", blake3pp::to_string(a)),
             "hash_many alone, the parent shape: one block per input",
             [&, a] {
-              return hash_batches(blake3pp::detail::resolve(a), 2,
+              return hash_batches(blake3pp::builtin_kernel(a), 2,
                                   /*parent_shape=*/true);
             });
     add_row(std::format("{}_xof", blake3pp::to_string(a)),
             "xof_many alone: bytes of extended output",
-            [&, a] { return xof_with(blake3pp::detail::resolve(a)); });
+            [&, a] { return xof_with(blake3pp::builtin_kernel(a)); });
   }
 
 #if defined(BLAKE3PP_BENCH_UPSTREAM)
@@ -589,45 +589,45 @@ int main(int argc, char** argv) {
       std::format("reference impl. kernels in the blake3pp pipeline "
                   "(single thread, BLAKE3 {})",
                   BLAKE3_VERSION_STRING));
-  blake3pp::kern::kernel_ops port_ops =
-      *blake3pp::detail::resolve(blake3pp::arch::scalar);
+  blake3pp::kernel_ops port_ops =
+      blake3pp::builtin_kernel(blake3pp::arch::scalar);
   port_ops.hash_many = &portable_hash_many;
-  add_row("portable", "", [&] { return hash_with(&port_ops); });
+  add_row("portable", "", [&] { return hash_with(port_ops); });
 
 #if defined(__x86_64__) || defined(_M_X64) || defined(__aarch64__)
   // One row per wide reference kernel this machine can run. The widest one
   // is kept for the parallel row further down, the same ISA the reference
   // dispatcher would have chosen for itself.
-  blake3pp::kern::kernel_ops asm_ops{};
+  blake3pp::kernel_ops asm_ops{};
   const char* asm_row = nullptr;
   for (const auto& k : asm_kernels) {
     if (!blake3pp::is_available(k.variant)) {
       continue;
     }
     add_row(k.row, k.note, [&, k] {
-      blake3pp::kern::kernel_ops ops = *blake3pp::detail::resolve(k.variant);
+      blake3pp::kernel_ops ops = blake3pp::builtin_kernel(k.variant);
       ops.hash_many = k.hash_many;  // compress_in_place stays portable
-      return hash_with(&ops);
+      return hash_with(ops);
     });
     for (const std::size_t mul : {std::size_t{1}, std::size_t{2}}) {
       add_row(std::format("{}_batch{}", k.row, mul),
               std::format("hash_many alone, {} x degree inputs per call, "
                           "hand-written asm", mul),
               [&, k, mul] {
-                blake3pp::kern::kernel_ops ops =
-                    *blake3pp::detail::resolve(k.variant);
+                blake3pp::kernel_ops ops =
+                    blake3pp::builtin_kernel(k.variant);
                 ops.hash_many = k.hash_many;
-                return hash_batches(&ops, mul);
+                return hash_batches(ops, mul);
               });
     }
     add_row(std::format("{}_parent", k.row),
             "hash_many alone, the parent shape: one block per input, "
             "hand-written asm",
             [&, k] {
-              blake3pp::kern::kernel_ops ops =
-                  *blake3pp::detail::resolve(k.variant);
+              blake3pp::kernel_ops ops =
+                  blake3pp::builtin_kernel(k.variant);
               ops.hash_many = k.hash_many;
-              return hash_batches(&ops, 2, /*parent_shape=*/true);
+              return hash_batches(ops, 2, /*parent_shape=*/true);
             });
     // Only the AVX-512 assembly has an extended-output kernel; the others
     // reach xof_many through the portable C, which is not a comparison.
@@ -635,26 +635,26 @@ int main(int argc, char** argv) {
       add_row(std::format("{}_xof", k.row),
               "xof_many alone: bytes of extended output, hand-written asm",
               [&, k] {
-                blake3pp::kern::kernel_ops ops =
-                    *blake3pp::detail::resolve(k.variant);
+                blake3pp::kernel_ops ops =
+                    blake3pp::builtin_kernel(k.variant);
                 ops.xof_many = k.xof_many;
-                return xof_with(&ops);
+                return xof_with(ops);
               });
     }
     // The twin of blake3pp_8k with only hash_many swapped: what separates
     // the kernel's share of the short-message gap from the tree code's.
     add_row(std::format("{}_8k", k.row), "8 KiB messages, hand-written asm",
             [&, k] {
-              blake3pp::kern::kernel_ops ops =
-                  *blake3pp::detail::resolve(k.variant);
+              blake3pp::kernel_ops ops =
+                  blake3pp::builtin_kernel(k.variant);
               ops.hash_many = k.hash_many;
-              return hash_8k(&ops, [&ops](std::span<const std::byte> m) {
-                blake3pp::hasher h{&ops};
+              return hash_8k(ops, [&ops](std::span<const std::byte> m) {
+                blake3pp::hasher h{ops};
                 h.update_last(m);
                 return h.finalize();
               });
             });
-    asm_ops = *blake3pp::detail::resolve(k.variant);
+    asm_ops = blake3pp::builtin_kernel(k.variant);
     asm_ops.hash_many = k.hash_many;
     asm_row = k.row;
   }
@@ -683,7 +683,7 @@ int main(int argc, char** argv) {
   // The twin of the blake3pp_8k row below: both implementations' own
   // short-message path, each with its own dispatch, on the same messages.
   add_row("reference_8k", "8 KiB messages, one hasher each", [&] {
-    return hash_8k(blake3pp::detail::resolve(blake3pp::arch::auto_detect),
+    return hash_8k(blake3pp::builtin_kernel(blake3pp::arch::auto_detect),
                    reference_hash);
   });
   // Extended output end to end, each implementation through its own seek
@@ -723,7 +723,7 @@ int main(int argc, char** argv) {
     return blake3pp::hash(std::span<const std::byte>{input});
   });
   add_row("blake3pp_8k", "8 KiB messages, one hasher each", [&] {
-    return hash_8k(blake3pp::detail::resolve(blake3pp::arch::auto_detect),
+    return hash_8k(blake3pp::builtin_kernel(blake3pp::arch::auto_detect),
                    [](std::span<const std::byte> m) {
                      return blake3pp::hash(m);
                    });
@@ -995,7 +995,7 @@ int main(int argc, char** argv) {
                     blake3pp::execution_provider()),
         [sched = engine_sched, &input, &asm_ops] {
           return blake3pp::hash(std::span<const std::byte>{input}, sched,
-                                &asm_ops);
+                                asm_ops);
         },
         15);
     // The same kernel and pool under a static split: the control for the
@@ -1005,7 +1005,7 @@ int main(int argc, char** argv) {
         std::format("{} kernel, 256 parts, fixed shares", asm_row),
         [sched = engine_sched, &input, &asm_ops] {
           return static_split_hash(std::span<const std::byte>{input}, sched,
-                                   &asm_ops);
+                                   asm_ops);
         },
         15);
   }

@@ -92,7 +92,7 @@ BLAKE3 is more than a 32-byte digest, and all of it is available:
 | [Reference](reference/index.md) | every declaration on its own terms, generated from the headers' doc comments |
 | [Inside the pipeline](pipeline.md) | how a file becomes sender chains: one window's chain, the rules that hold it, and the tree reducer |
 | [Many files at once](async.md) | EXPERIMENTAL: file hashing as senders over a context you drive |
-| [Direct I/O](direct-io.md) | what `direct_io` asks for per platform, the alignment contract, and when buffered is the right call |
+| [Direct I/O](direct-io.md) | what `io_mode::direct` asks for per platform, the alignment contract, and when buffered is the right call |
 | [Architectures and kernels](architectures.md) | which SIMD variants a build carries, how dispatch picks one, and what has no kernel yet |
 | [Polyfills](polyfills.md) | the SIMD and execution providers: what may stand in for what, and what a choice cannot change |
 | [Performance](performance.md) | this library against the reference implementation, per machine, with the runs behind the charts |

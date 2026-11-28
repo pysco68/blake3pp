@@ -1,12 +1,13 @@
-// The opt-in sized parallel scheduler (<blake3pp/parallel_backend.hpp>).
+// The sized parallel scheduler (<blake3pp/parallel_backend.hpp>).
 //
 // P2079's scheduler is process-wide and unsized. The only lever the design
 // offers is replacing the backend behind it, once per program, which is
 // what this TU does.
 //
 // It is a separate target for that reason: one definition per program, like
-// a global allocator. A program that never asks for it never links a thread
-// pool.
+// a global allocator. Under beman blake3pp::blake3pp links it, by default
+// (see BLAKE3PP_SIZED_PARALLEL_SCHEDULER in cmake/StdFeatures.cmake); under
+// stdexec an executable links it to size the pool.
 //
 // Per provider:
 //   stdexec - the process pool is ours already; recording the size before
@@ -46,39 +47,33 @@
 namespace blake3pp {
 namespace {
 
-// The size the program asked for; 0 until it asks. Guarded by a mutex
-// rather than made atomic, because "fix it, but only once, and only before
-// anything used it" is a two-field decision. Under stdexec the pool's own
-// initializer takes the same lock (parallel.hpp's process_pool_sizing), so
-// the two cannot interleave; under beman the backend below is the moment
-// and takes it too.
-#if defined(BLAKE3PP_EXECUTION_STDEXEC) && BLAKE3PP_HAS_STD_THREAD
+// The sizing state: the lock, the size the program asked for (0 until it
+// asks) and whether the scheduler exists yet. "Fix it, but only once, and
+// only before anything used it" is a two-field decision, so it is taken
+// under the lock; the fields are atomic so that the noexcept reader takes
+// none and cannot fail. Under stdexec the state is the process pool's own
+// (parallel.hpp), which its initializer reads under the same lock; under
+// beman it is this file's, which the backend below reads.
+#if defined(BLAKE3PP_EXECUTION_STDEXEC)
 std::mutex& sizing_mutex() noexcept { return detail::process_pool_sizing(); }
+std::atomic<unsigned>& requested() noexcept {
+  return detail::process_pool_threads();
+}
+std::atomic<bool>& started() noexcept { return detail::process_pool_started(); }
 #else
 std::mutex& sizing_mutex() noexcept {
   static std::mutex m;
   return m;
 }
-#endif
-// Written under sizing_mutex(), whose purpose is the check-and-set in
-// size_parallel_scheduler, and read without it, so the noexcept reader
-// cannot hit a lock failure and terminate.
-std::atomic<unsigned> g_threads{0};
-
-// Whether the scheduler exists yet. Under stdexec the pool itself records
-// it (parallel.hpp); under beman the backend below is the moment, and this
-// is where it records it.
-#if !defined(BLAKE3PP_EXECUTION_STDEXEC)
-std::atomic<bool> g_started{false};
-#endif
-
-bool scheduler_started() noexcept {
-#if defined(BLAKE3PP_EXECUTION_STDEXEC)
-  return detail::process_pool_started().load(std::memory_order_relaxed);
-#else
-  return g_started.load(std::memory_order_relaxed);
-#endif
+std::atomic<unsigned>& requested() noexcept {
+  static std::atomic<unsigned> threads{0};
+  return threads;
 }
+std::atomic<bool>& started() noexcept {
+  static std::atomic<bool> flag{false};
+  return flag;
+}
+#endif
 
 [[noreturn]] void already(const std::string& what) {
   throw std::logic_error("blake3pp::size_parallel_scheduler: " + what);
@@ -210,21 +205,7 @@ class sized_backend final : public repl::parallel_scheduler_backend {
 
   void schedule(repl::receiver_proxy& proxy,
                 std::span<std::byte>) noexcept override {
-    job* j = nullptr;
-    try {
-      j = new signal_job(proxy);
-    } catch (...) {
-      proxy.set_error(std::current_exception());
-      return;
-    }
-    if (pool_.submit(j, 1) == 0) {
-      delete j;
-      // The queue refuses an entry only when it cannot allocate one, and
-      // building a message string then would need memory too.
-      proxy.set_error(std::make_exception_ptr(std::bad_alloc{}));
-      return;
-    }
-    settle(j, 1, 1);
+    start(1, proxy, [&] { return new signal_job(proxy); });
   }
 
   void schedule_bulk_chunked(std::size_t shape,
@@ -260,6 +241,32 @@ class sized_backend final : public repl::parallel_scheduler_backend {
     }
   }
 
+  // Queues the job make() returns for `wanted` workers. make() returns a
+  // job holding `wanted` worker references plus the submitter's guard,
+  // which settle() releases. A job that cannot be allocated, or queued at
+  // all, completes `proxy` with the error instead; a bulk proxy is a
+  // receiver_proxy too.
+  template <class Make>
+  void start(std::size_t wanted, repl::receiver_proxy& proxy,
+             Make make) noexcept {
+    job* j = nullptr;
+    try {
+      j = make();
+    } catch (...) {
+      proxy.set_error(std::current_exception());
+      return;
+    }
+    const std::size_t queued = pool_.submit(j, wanted);
+    if (queued == 0) {
+      delete j;
+      // The queue refuses an entry only when it cannot allocate one, and
+      // building a message string then would need memory too.
+      proxy.set_error(std::make_exception_ptr(std::bad_alloc{}));
+      return;
+    }
+    settle(j, wanted, queued);
+  }
+
   void schedule_bulk(std::size_t shape, std::size_t chunk_length,
                      repl::bulk_item_receiver_proxy& proxy,
                      std::span<std::byte> storage) noexcept {
@@ -274,22 +281,9 @@ class sized_backend final : public repl::parallel_scheduler_backend {
     const std::size_t chunks =
         shape / per_chunk + (shape % per_chunk != 0 ? 1 : 0);
     const std::size_t wanted = std::min(chunks, pool_.size());
-    bulk_job* j = nullptr;
-    try {
-      j = new bulk_job(wanted, proxy, shape, per_chunk, chunks);
-    } catch (...) {
-      proxy.set_error(std::current_exception());
-      return;
-    }
-    const std::size_t queued = pool_.submit(j, wanted);
-    if (queued == 0) {
-      delete j;
-      // The queue refuses an entry only when it cannot allocate one, and
-      // building a message string then would need memory too.
-      proxy.set_error(std::make_exception_ptr(std::bad_alloc{}));
-      return;
-    }
-    settle(j, wanted, queued);
+    start(wanted, proxy, [&] {
+      return new bulk_job(wanted, proxy, shape, per_chunk, chunks);
+    });
   }
 
   pool pool_;
@@ -314,8 +308,9 @@ auto query_parallel_scheduler_backend()
     // since it starts threads.
     const unsigned threads = [] {
       const std::lock_guard lock{blake3pp::sizing_mutex()};
-      const unsigned sized = blake3pp::g_threads.load(std::memory_order_relaxed);
-      blake3pp::g_started.store(true, std::memory_order_relaxed);
+      const unsigned sized =
+          blake3pp::requested().load(std::memory_order_relaxed);
+      blake3pp::started().store(true, std::memory_order_relaxed);
       return sized != 0 ? sized
                         : blake3pp::detail::pool_threads(
                               std::thread::hardware_concurrency());
@@ -337,21 +332,18 @@ void size_parallel_scheduler(unsigned threads) {
         "blake3pp::size_parallel_scheduler: threads must be at least 1");
   }
   const std::lock_guard lock{sizing_mutex()};
-  if (scheduler_started()) {
+  if (started().load(std::memory_order_relaxed)) {
     already("the parallel scheduler is already running");
   }
-  const unsigned sized = g_threads.load(std::memory_order_relaxed);
+  const unsigned sized = requested().load(std::memory_order_relaxed);
   if (sized != 0 && sized != threads) {
     already("already sized to " + std::to_string(sized));
   }
-  g_threads.store(threads, std::memory_order_relaxed);
-#if defined(BLAKE3PP_EXECUTION_STDEXEC)
-  detail::process_pool_threads().store(threads, std::memory_order_relaxed);
-#endif
+  requested().store(threads, std::memory_order_relaxed);
 }
 
 unsigned parallel_scheduler_threads() noexcept {
-  return g_threads.load(std::memory_order_relaxed);
+  return requested().load(std::memory_order_relaxed);
 }
 
 }  // namespace blake3pp

@@ -1,9 +1,11 @@
 #include <blake3pp/detail/plan/pipeline_plan.hpp>
 #include <blake3pp/detail/io/file_reader.hpp>
 #include <blake3pp/detail/drivers/io_driver.hpp>
+#include <blake3pp/detail/drivers/pipe_driver.hpp>
 #include <blake3pp/io.hpp>
 #include <blake3pp/trace.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -11,6 +13,7 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <vector>
 
 namespace blake3pp {
 
@@ -20,7 +23,7 @@ detail::pipeline_plan detail::plan_file(const std::filesystem::path& path,
   std::error_code size_ec;
   const std::uintmax_t size = std::filesystem::file_size(path, size_ec);
   return plan_pipeline(count, opts.window_bytes, opts.queue_depth,
-                       opts.direct_io,
+                       opts.io == io_mode::direct,
                        size_ec ? 0 : static_cast<std::uint64_t>(size),
                        read_plan_budget_bytes(std::thread::hardware_concurrency(),
                                               opts.window_bytes));
@@ -34,7 +37,7 @@ void update_file(hasher& h, const std::filesystem::path& path,
   std::error_code size_ec;
   const std::uintmax_t size = std::filesystem::file_size(path, size_ec);
   const bool direct_io =
-      opts.direct_io &&
+      opts.io == io_mode::direct &&
       detail::direct_io_worthwhile(size_ec ? 0 : static_cast<std::uint64_t>(size));
   detail::file_reader reader(path, {.window_bytes = opts.window_bytes,
                                     .queue_depth = opts.queue_depth,
@@ -98,7 +101,7 @@ file_io_probe probe_file_io(const std::filesystem::path& path,
           .window_bytes = plan.window_bytes,
           .reads_in_flight = plan.reads_in_flight,
           .windows = plan.windows,
-          .direct_io = plan.direct_io,
+          .io = plan.direct_io ? io_mode::direct : io_mode::buffered,
           .backend = std::string(file.name())};
 }
 
@@ -110,7 +113,7 @@ file_io_probe probe_file_io(const std::filesystem::path& path,
 
 digest hash_file(const std::filesystem::path& path,
                  const hash_file_options& opts) {
-  hasher h = detail::make_hasher(opts, detail::resolve(opts.a));
+  hasher h = detail::make_hasher(opts.mode, opts.a);
   update_file(h, path, opts);
   return h.finalize();
 }
@@ -118,6 +121,44 @@ digest hash_file(const std::filesystem::path& path,
 digest hash_file(const std::filesystem::path& path, std::error_code& ec,
                  const hash_file_options& opts) noexcept {
   return detail::with_error_code(ec, [&] { return hash_file(path, opts); });
+}
+
+namespace {
+
+// The most one read asks for.
+constexpr std::size_t stream_read_bytes = std::size_t{1} << 20;
+
+// The read loop both update_stream() forms run. `delivered` counts as it
+// goes, so the error_code form can say how far a failed run got.
+void stream_into(hasher& h, stream_handle handle, std::uint64_t& delivered) {
+  detail::stream_reader reader{handle};
+  std::vector<std::byte> buf(stream_read_bytes);
+  for (;;) {
+    const std::size_t bound = reader.read_bound();
+    const std::size_t ask = bound == 0 ? buf.size() : std::min(buf.size(), bound);
+    const detail::stream_reader::result r =
+        reader.read_some(std::span{buf}.first(ask));
+    if (r.eof) {
+      return;
+    }
+    h.update(std::span{buf}.first(r.bytes));
+    delivered += r.bytes;
+  }
+}
+
+}  // namespace
+
+std::uint64_t update_stream(hasher& h, stream_handle handle) {
+  std::uint64_t delivered = 0;
+  stream_into(h, handle, delivered);
+  return delivered;
+}
+
+std::uint64_t update_stream(hasher& h, stream_handle handle,
+                            std::error_code& ec) noexcept {
+  std::uint64_t delivered = 0;
+  detail::with_error_code(ec, [&] { stream_into(h, handle, delivered); });
+  return delivered;
 }
 
 }  // namespace blake3pp

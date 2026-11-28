@@ -1338,7 +1338,7 @@ class window_scope
   Scheduler sched_;
   read_instruments<window> inst_;
   std::uint32_t file_index_ = 0;
-  const kern::kernel_ops* ops_ = nullptr;
+  const kernel_ops* ops_ = nullptr;
   unsigned count_ = 0;            // window objects, and windows in flight at most
   unsigned reads_in_flight_ = 0;  // windows reading at most: what the device sees
   unsigned in_flight_cap_ = 0;

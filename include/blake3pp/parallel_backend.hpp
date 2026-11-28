@@ -9,12 +9,13 @@
 /// replacing the backend behind it, one definition per program, which is
 /// what this header's definition does.
 ///
-/// It is not part of <blake3pp/blake3pp.hpp>, and the definition lives in
-/// the separate `blake3pp::parallel_backend` target: a program that brings
-/// its own scheduler, or wants every core, links neither.
-///
-/// Requires `-DBLAKE3PP_SIZED_PARALLEL_SCHEDULER=ON`. Without it the target
-/// does not exist and a call here fails to link.
+/// It is not part of <blake3pp/blake3pp.hpp>. The definition lives in the
+/// `blake3pp::parallel_backend` target, which
+/// `BLAKE3PP_SIZED_PARALLEL_SCHEDULER` builds: by default under the beman
+/// provider, where `blake3pp::blake3pp` links it, and on request under
+/// stdexec, where an executable links it. Without it the target does not
+/// exist and a call here fails to link. A beman program that defines its
+/// own backend configures with the option `OFF`.
 ///
 /// @code
 /// #include <blake3pp/parallel_backend.hpp>

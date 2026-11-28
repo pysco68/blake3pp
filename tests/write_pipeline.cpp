@@ -266,17 +266,18 @@ TEST_CASE("a generated file is exactly what the generator described") {
   constexpr std::size_t win = 64 * 1024;
   const std::vector<std::uint64_t> sizes{
       0, 1, win + 1, 2 * win, 3 * win + 4321};
-  for (const bool direct : {false, true}) {
+  for (const auto io :
+       {blake3pp::io_mode::buffered, blake3pp::io_mode::direct}) {
     for (const unsigned qd : {2u, 32u}) {
       for (const std::uint64_t size : sizes) {
-        CAPTURE(direct);
+        CAPTURE(io);
         CAPTURE(qd);
         CAPTURE(size);
         const temp_path out;
         blake3pp::write_file(out.path, size, fill_from_offset, sched,
                              {.window_bytes = win,
                               .queue_depth = qd,
-                              .direct_io = direct});
+                              .io = io});
         CHECK(size_of(out.path) == size);
         if (size > 0) {
           CHECK(hash_of(out.path) == expected_digest(size));
@@ -333,12 +334,13 @@ TEST_CASE("a preallocated write on Windows is sparse for the run and plain after
   auto sched = blake3pp::get_parallel_scheduler();
   constexpr std::size_t win = 64 * 1024;
   const std::uint64_t size = 8 * win + 4321;
-  for (const bool waive : {false, true}) {
-    CAPTURE(waive);
+  for (const auto allocation : {blake3pp::ntfs_allocation::sparse,
+                                blake3pp::ntfs_allocation::valid_data}) {
+    CAPTURE(allocation);
     const temp_path out;
     const blake3pp::write_report r = blake3pp::write_file(
         out.path, size, fill_from_offset, sched,
-        {.window_bytes = win, .waive_zero_fill = waive});
+        {.window_bytes = win, .allocation = allocation});
     MESSAGE("write backend: " << r.backend);
     CHECK(r.bytes == size);
     const bool sparse = r.backend.ends_with("+sparse");
@@ -346,7 +348,7 @@ TEST_CASE("a preallocated write on Windows is sparse for the run and plain after
     // One of the two on NTFS; a file system without sparse files names
     // neither, which the message above shows.
     CHECK((sparse || valid || !r.backend.starts_with("iocp")));
-    if (!waive) {
+    if (allocation == blake3pp::ntfs_allocation::sparse) {
       CHECK(!valid);
     }
     CHECK(size_of(out.path) == size);
@@ -421,17 +423,17 @@ TEST_CASE("a write generator's exception comes back out of write_file") {
     // bytes nobody produced is what this must never do.
     CHECK(size_of(out.path) <= size);
   }
-  // The error_code form cannot tell a generator's exception from the other
-  // things that escape a pipeline, and says so by reporting one.
+  // The error_code form too: the generator's exception is the caller's,
+  // and comes back as it was thrown.
   {
     const temp_path out;
     std::error_code ec;
     auto fill = [](std::span<std::byte>, std::uint64_t) -> void {
       throw std::runtime_error("no");
     };
-    blake3pp::write_file(out.path, size, fill, sched, ec,
-                         {.window_bytes = win});
-    CHECK(ec);
+    CHECK_THROWS_AS(blake3pp::write_file(out.path, size, fill, sched, ec,
+                                         {.window_bytes = win}),
+                    std::runtime_error);
   }
 }
 
@@ -500,16 +502,18 @@ TEST_CASE("a fixed write depth is the depth, start to finish") {
 TEST_CASE("sequential write_file writes the same file as the pipeline") {
   constexpr std::size_t win = 64 * 1024;
   const std::vector<std::uint64_t> sizes{0, 1, win, 2 * win + 4321};
-  for (const bool direct : {false, true}) {
-    for (const bool async : {false, true}) {
+  for (const auto io :
+       {blake3pp::io_mode::buffered, blake3pp::io_mode::direct}) {
+    for (const auto engine :
+         {blake3pp::engine_mode::sync, blake3pp::engine_mode::async}) {
       for (const std::uint64_t size : sizes) {
-        CAPTURE(direct);
-        CAPTURE(async);
+        CAPTURE(io);
+        CAPTURE(engine);
         CAPTURE(size);
         const temp_path out;
         const blake3pp::write_report wrote = blake3pp::write_file(
             out.path, size, fill_from_offset,
-            {.window_bytes = win, .direct_io = direct, .async = async});
+            {.window_bytes = win, .io = io, .engine = engine});
         CHECK(wrote.bytes == size);
         CHECK(!wrote.backend.empty());
         CHECK(size_of(out.path) == size);
