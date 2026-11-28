@@ -11,6 +11,7 @@
 
 #include <blake3pp/detail/cpu_relax.hpp>
 #include <blake3pp/detail/drivers/pipe_driver.hpp>
+#include <blake3pp/io.hpp>
 
 #include <algorithm>
 #include <cerrno>
@@ -34,15 +35,19 @@ namespace {
 
 }  // namespace
 
-namespace blake3pp::detail {
+namespace blake3pp {
 
 #if defined(_WIN32)
-native_stream standard_input() noexcept {
+stream_handle standard_input() noexcept {
   return GetStdHandle(STD_INPUT_HANDLE);
 }
 #else
-native_stream standard_input() noexcept { return STDIN_FILENO; }
+stream_handle standard_input() noexcept { return STDIN_FILENO; }
 #endif
+
+}  // namespace blake3pp
+
+namespace blake3pp::detail {
 
 #if defined(_WIN32)
 

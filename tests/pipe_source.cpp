@@ -971,6 +971,41 @@ TEST_CASE("update_stream compresses with the hasher's table") {
   CHECK(b3test::counting_kernels::chunks.load() >= len / 1024 * 9 / 10);
 }
 
+// The sequential form reads on the calling thread into a hasher in any
+// state: here one part-way through a chunk, which the scheduler form
+// refuses.
+TEST_CASE("the sequential update_stream reads a pipe to its end") {
+#if defined(__EMSCRIPTEN__)
+  MESSAGE("skipped: an Emscripten pipe never reports the end of the stream");
+  return;
+#endif
+  const auto head = pattern(1000, 7);
+  for (const std::size_t len :
+       {std::size_t{0}, std::size_t{1}, std::size_t{70'001},
+        std::size_t{3 * 1024 * 1024 + 17}}) {
+    for (const std::size_t chunk : {std::size_t{4096}, ~std::size_t{0}}) {
+      CAPTURE(len);
+      CAPTURE(chunk);
+      const auto bytes = pattern(len, 43);
+      os_pipe p;
+      REQUIRE(p.open());
+      std::thread producer([&p, &bytes, chunk] { p.produce(bytes, chunk); });
+      blake3pp::hasher h;
+      h.update(head);
+      std::error_code ec = std::make_error_code(std::errc::io_error);
+      const std::uint64_t n = blake3pp::update_stream(h, p.r, ec);
+      producer.join();
+      p.close_read();
+      CHECK(!ec);
+      CHECK(n == len);
+      blake3pp::hasher want;
+      want.update(head);
+      want.update(bytes);
+      CHECK(h.finalize() == want.finalize());
+    }
+  }
+}
+
 TEST_CASE("update_stream over a real pipe matches the sequential hasher") {
 #if defined(__EMSCRIPTEN__)
   // Emscripten's pipe is an in-memory emulation that answers EAGAIN to a
@@ -1428,6 +1463,18 @@ TEST_CASE("a handle that names no stream is EBADF, not a wait") {
     });
     CHECK(thrown == std::errc::bad_file_descriptor);
     CHECK(reported == std::errc::bad_file_descriptor);
+    CHECK(h.count() == 0);
+    // The sequential forms refuse it the same way.
+    std::error_code seq_thrown;
+    try {
+      (void)blake3pp::update_stream(h, bad);
+    } catch (const std::system_error& e) {
+      seq_thrown = e.code();
+    }
+    std::error_code seq_reported;
+    CHECK(blake3pp::update_stream(h, bad, seq_reported) == 0);
+    CHECK(seq_thrown == std::errc::bad_file_descriptor);
+    CHECK(seq_reported == std::errc::bad_file_descriptor);
     CHECK(h.count() == 0);
     std::error_code from_reader;
     try {

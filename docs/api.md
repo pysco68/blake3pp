@@ -283,9 +283,24 @@ behind `blake3ppgen --output` takes the same option.
 #### A stream instead of a file
 
 `update_stream()` is `update_file()` over a source that cannot be
-seeked: a pipe, a socket, standard input. Its geometry is not planned,
-because a stream has none to plan from — its length is known only when
-it ends, and a window is however much of it arrived.
+seeked: a pipe, a socket, standard input. The sequential form reads on
+the calling thread and hashes as it reads, into a hasher in any state:
+
+```cpp
+#include <blake3pp/io.hpp>
+
+blake3pp::hasher h;
+std::uint64_t n = blake3pp::update_stream(h, blake3pp::standard_input());
+auto d = h.finalize();
+```
+
+Both forms retry a read a signal interrupts, wait on a handle in
+non-blocking mode rather than read it as ended, and leave the handle
+open and its blocking mode as found.
+
+The scheduler form fans the windows out over a pool. Its geometry is not
+planned, because a stream has none to plan from — its length is known
+only when it ends, and a window is however much of it arrived.
 
 ```cpp
 #include <blake3pp/parallel_io.hpp>
@@ -324,11 +339,12 @@ watch caught, and on Windows the bound on a read's ask. The
 (`blake3ppsum --qd` sets it for a stream) and the pipe buffer to ask
 for.
 
-The hasher must sit on a window boundary, which every fresh one does; a
-hasher part-way through a window cannot be brought onto the grid from a
-stream, because the window that would do it is the one window a stream
-cannot promise to fill. `--diag` reads a stream run like any other, with
-the stream as the device, and adds lines for the stream itself.
+The scheduler form needs the hasher on a window boundary, which every
+fresh one is; a hasher part-way through a window cannot be brought onto
+the grid from a stream, because the window that would do it is the one
+window a stream cannot promise to fill. `--diag` reads a stream run like
+any other, with the stream as the device, and adds lines for the stream
+itself.
 
 ### Writing a file
 

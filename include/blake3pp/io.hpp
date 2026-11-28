@@ -20,12 +20,12 @@
 ///
 /// This header is free of any execution-provider dependency: core.hpp,
 /// dispatch.hpp and io.hpp compile against the standard library alone.
-/// Reads still overlap hashing here (the reader is asynchronous); what is
-/// sequential is the compute. The scheduler-taking overloads, which fan
-/// each window out over cores, and update_stream() for pipes and standard
-/// input live in parallel_io.hpp, which, like parallel.hpp and
-/// async_io.hpp, needs an execution provider (stdexec, beman or
-/// std::execution).
+/// File reads still overlap hashing here (the file reader is
+/// asynchronous); what is sequential is the compute. update_stream()
+/// reads a pipe or standard input on the calling thread. The
+/// scheduler-taking overloads, which fan each window out over cores, live
+/// in parallel_io.hpp, which, like parallel.hpp and async_io.hpp, needs an
+/// execution provider (stdexec, beman or std::execution).
 ///
 /// std::filesystem::path is the path currency throughout (string literals
 /// and std::string convert implicitly). Each entry point follows the
@@ -826,6 +826,47 @@ write_report write_file(const std::filesystem::path& path, Fill&& fill,
 [[nodiscard]] digest hash_file(const std::filesystem::path& path,
                                std::error_code& ec,
                                const hash_file_options& opts = {}) noexcept;
+
+/// A stream handle: a file descriptor where the platform has those, a
+/// HANDLE on Windows.
+#if defined(_WIN32)
+using stream_handle = void*;
+#else
+using stream_handle = int;
+#endif
+
+/// This process's standard input as a stream handle.
+[[nodiscard]] stream_handle standard_input() noexcept;
+
+/// Streams an unseekable source -- a pipe, a socket, standard input --
+/// into a hasher on the calling thread, until the stream ends.
+///
+/// h keeps its mode and stays open for more input and for every finalize
+/// form, whatever it held before. A read a signal interrupts is retried,
+/// a handle in non-blocking mode is waited on rather than read as ended,
+/// and on Windows the size of each read adapts to what earlier reads
+/// returned. The handle is not closed, and its blocking mode is left as
+/// found. The
+/// scheduler form in <blake3pp/parallel_io.hpp> fans the windows out over
+/// a pool.
+/// @param h       The hasher to stream into.
+/// @param handle  The stream to read; standard_input() for stdin.
+/// @return The bytes the stream delivered.
+/// @throws std::system_error on a read failure and, with
+///         std::errc::bad_file_descriptor, for a handle that names no
+///         stream (a negative descriptor; on Windows a null handle or
+///         INVALID_HANDLE_VALUE). A producer that dies cannot be told
+///         from one that closed its end: both read as the end of the
+///         stream.
+std::uint64_t update_stream(hasher& h, stream_handle handle);
+/// update_stream() reporting failure through ec instead of throwing.
+/// @param h       The hasher to stream into.
+/// @param handle  The stream to read.
+/// @param ec      Cleared on success; the read error otherwise, or
+///                errc::not_enough_memory for an allocation failure.
+/// @return The bytes the stream delivered before the end or the failure.
+std::uint64_t update_stream(hasher& h, stream_handle handle,
+                            std::error_code& ec) noexcept;
 
 namespace detail {
 

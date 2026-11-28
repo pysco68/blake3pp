@@ -563,7 +563,7 @@ class engine {
   // on this thread when not. True when it took the pipeline.
   bool hash_stdin(blake3pp::hasher& h) {
     if (!pool_.parallel()) {
-      read_stdin_into(h);
+      blake3pp::update_stream(h, blake3pp::standard_input());
       return false;
     }
     // --qd reaches a stream as its window count: a stream has one
@@ -585,27 +585,6 @@ class engine {
     }
     blake3pp::update_file(h, path, opts_.io);
     return false;
-  }
-
-  // The sequential path's read of stdin, through the library's stream
-  // reader. It retries a read interrupted by a signal (EINTR), waits out
-  // a descriptor handed over non-blocking (EAGAIN), and on Windows bounds
-  // its ask by what the pipe delivers. stdio's fread reports EINTR and
-  // EAGAIN as errors, which would end the run with "Interrupted system
-  // call" or "Resource temporarily unavailable".
-  static void read_stdin_into(blake3pp::hasher& h) {
-    blake3pp::detail::stream_reader reader{blake3pp::standard_input()};
-    std::vector<std::byte> buf(b3tool::stream_buffer_bytes);
-    for (;;) {
-      const std::size_t bound = reader.read_bound();
-      const std::size_t ask = bound == 0 ? buf.size() : std::min(buf.size(), bound);
-      const blake3pp::detail::stream_reader::result r =
-          reader.read_some(std::span{buf}.first(ask));
-      if (r.eof) {
-        return;
-      }
-      h.update(std::span{buf}.first(r.bytes));
-    }
   }
 
   // The context every batch of the run shares, built on the first one.

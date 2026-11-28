@@ -326,14 +326,8 @@ template <stack_budget Budget>
 
 }  // namespace detail
 
-/// A stream handle: a file descriptor where the platform has those, a
-/// HANDLE on Windows. `blake3pp::standard_input()` is this process's own.
-using stream_handle = detail::native_stream;
-
-/// This process's standard input as a stream handle.
-[[nodiscard]] inline stream_handle standard_input() noexcept {
-  return detail::standard_input();
-}
+static_assert(std::is_same_v<stream_handle, detail::native_stream>,
+              "io.hpp's stream_handle is the stream reader's handle type");
 
 /// What update_stream() takes.
 struct stream_io_options {
