@@ -65,6 +65,24 @@ jobs:
       # Checkout so the CURRENT content tag can be computed and kept;
       # main may sit on an old tag for weeks when docker/ is quiet.
       - uses: actions/checkout@v7
+      # The package names come from docker/docker-bake.hcl, which tags
+      # every image CI publishes. Listing the owner's packages instead
+      # (/users/<owner>/packages) answers the workflow token with HTTP
+      # 400.
+      - name: Image packages from the bake file
+        env:
+          REGISTRY: ghcr.io/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          docker buildx bake -f docker/docker-bake.hcl --print |
+            python3 -c '
+          import json, sys
+          prefix = sys.argv[1]
+          tags = (t for target in json.load(sys.stdin)["target"].values()
+                  for t in target.get("tags", []))
+          for name in sorted({t.rsplit(":", 1)[0].removeprefix(prefix) for t in tags}):
+              print(name)
+          ' "ghcr.io/${GITHUB_REPOSITORY_OWNER}/" | tee "${RUNNER_TEMP}/packages.txt"
       - name: Delete stale tree-* image versions
         run: |
           set -euo pipefail
@@ -72,8 +90,7 @@ jobs:
           current="tree-$(bash tools/toolchain-image-tag.sh)"
           owner="${GITHUB_REPOSITORY_OWNER}"
           echo "current content tag: ${current}; deleting tree-* versions before ${cutoff}"
-          gh api "/users/${owner}/packages?package_type=container" --paginate \
-            --jq '.[].name' | grep '^blake3pp/toolchain-' | while read -r pkg; do
+          while read -r -u 3 pkg; do
             enc="${pkg//\//%2F}"
             echo "== ${pkg}"
             gh api "/users/${owner}/packages/container/${enc}/versions" --paginate \
@@ -95,4 +112,4 @@ jobs:
                 echo "  keeping  version ${id} (${tags:-untagged}, created ${created})"
               fi
             done
-          done
+          done 3< "${RUNNER_TEMP}/packages.txt"
