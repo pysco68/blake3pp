@@ -371,27 +371,23 @@ struct stream_report {
   /// Window objects the run allocated: the figure diagnose_read() takes
   /// as its planned count.
   unsigned windows_planned = 0;
-  /// The stream buffer in force after the request, in bytes. Zero where
-  /// nothing was asked (stream_io_options::stream_buffer_bytes of zero),
-  /// where the platform has no such knob, and where the handle is not a
-  /// pipe.
+  /// The stream buffer in force after the request, in bytes, as the OS
+  /// reported it (Linux: what F_GETPIPE_SZ returned). Zero where nothing
+  /// was asked (stream_io_options::stream_buffer_bytes of zero), where the
+  /// platform has no such knob, and where the handle is not a pipe.
   std::size_t stream_buffer_bytes = 0;
-  /// Whether stream_buffer_bytes is a figure the OS reported (Linux: what
-  /// F_GETPIPE_SZ returned after the request). False whenever it is zero.
-  bool stream_buffer_reported = false;
   /// Whether a window could end when the stream ran dry with at least
   /// half a window in hand: true on POSIX, false on Windows. False means
   /// every window ended full or at the end of the stream.
   bool early_hand_over = false;
   /// What the readiness watch before each read did. POSIX platforms other
   /// than Darwin and Emscripten watch an empty stream before blocking on
-  /// it; Windows, Darwin and Emscripten block in the read, and report all
-  /// zero with `measured` false.
+  /// it; Windows, Darwin and Emscripten block in the read, and report
+  /// zero counters.
   struct watch_report {
-    /// Whether the run made any readiness probe: true for every run that
-    /// read on a platform that watches.
-    bool measured = false;
-    /// Readiness probes made, the one that opens every wait included.
+    /// Readiness probes made, the one that opens every wait included. A
+    /// handle in non-blocking mode reads before it waits, so a run on one
+    /// can end without a probe.
     std::uint64_t probes = 0;
     /// Waits that a probe ended before the budget ran out.
     std::uint64_t caught = 0;
@@ -421,7 +417,6 @@ template <class Reader>
   stream_report::watch_report w{};
   if constexpr (requires { r.watch().stats().probes; }) {
     const auto& watch = r.watch();
-    w.measured = watch.stats().probes > 0;
     w.probes = watch.stats().probes;
     w.caught = watch.stats().caught;
     w.slept = watch.stats().slept;
@@ -499,7 +494,6 @@ stream_report update_stream(hasher& h, stream_handle handle, Scheduler&& sched,
           .window_bytes = window,
           .windows_planned = plan.windows,
           .stream_buffer_bytes = drv.widened_to(),
-          .stream_buffer_reported = drv.widened_to() != 0,
           .early_hand_over = drv.hands_over_early(),
           .watch = detail::watch_report_of(drv.reader()),
           .read_ask_bound_bytes = detail::read_ask_bound_of(drv.reader())};

@@ -1046,19 +1046,15 @@ TEST_CASE("update_stream over a real pipe matches the sequential hasher") {
       }
       CHECK(r.short_flushes <= r.windows);
       CHECK(r.watch.caught + r.watch.slept <= r.watch.probes);
-      if (!r.watch.measured) {
-        CHECK(r.watch.probes == 0);
-      }
 #if defined(__linux__)
-      CHECK(r.stream_buffer_reported);
       CHECK(r.stream_buffer_bytes >= 64 * 1024);
-      CHECK(r.watch.measured);
+      CHECK(r.watch.probes > 0);
 #elif defined(__APPLE__)
-      CHECK_FALSE(r.stream_buffer_reported);
-      CHECK_FALSE(r.watch.measured);
+      CHECK(r.stream_buffer_bytes == 0);
+      CHECK(r.watch.probes == 0);
 #elif defined(_WIN32)
-      CHECK_FALSE(r.stream_buffer_reported);
-      CHECK_FALSE(r.watch.measured);
+      CHECK(r.stream_buffer_bytes == 0);
+      CHECK(r.watch.probes == 0);
       // The ask bound is learnt from reads that come back short, so a
       // stream this small may end before one does; when it has been
       // learnt it is a power of two, as read_ask_bound promises.
@@ -1371,7 +1367,7 @@ TEST_CASE("a pipe whose writer vanished mid-stream ends with the bytes it sent, 
   p.close_read();
   CHECK(r.bytes == bytes.size());
   CHECK(h.finalize() == blake3pp::hash(bytes));
-  if (r.watch.measured) {
+  if (r.watch.probes > 0) {
     CHECK(r.watch.slept <= r.windows + 2);
   }
 }
@@ -1695,7 +1691,6 @@ TEST_CASE("a reader without a watch or an ask bound reports neither") {
   test_driver drv(scripted_reader{bytes, all_at_once(bytes.size())},
                   {.flush_quantum = 16 * 1024});
   const auto w = detail::watch_report_of(drv.reader());
-  CHECK_FALSE(w.measured);
   CHECK(w.probes == 0);
   CHECK(detail::read_ask_bound_of(drv.reader()) == drv.reader().read_bound());
   CHECK(drv.hands_over_early());
